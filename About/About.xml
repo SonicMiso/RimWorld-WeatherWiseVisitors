@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <packageId>SonicMiso.WeatherWiseVisitors</packageId>
+  <name>WeatherWise Visitors</name>
+  <author>SonicMiso</author>
+  <description>Equips newly arriving visitors with compatible apparel when the map's outdoor temperature falls outside their comfortable range.</description>
+  <modVersion>1.0.0</modVersion>
+  <supportedVersions>
+    <li>1.7</li>
+  </supportedVersions>
+  <modDependencies>
+    <li>
+      <packageId>brrainz.harmony</packageId>
+      <displayName>Harmony</displayName>
+      <steamWorkshopUrl>https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077</steamWorkshopUrl>
+      <supportedVersions>
+        <li>1.7</li>
+      </supportedVersions>
+    </li>
+  </modDependencies>
+</ModMetaData>

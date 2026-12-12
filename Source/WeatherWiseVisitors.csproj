@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>WeatherWiseVisitors</AssemblyName>
+    <RootNamespace>WeatherWiseVisitors</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <OutputPath>..\Assemblies\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DebugType>embedded</DebugType>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <RimWorldInstallPath Condition="'$(RimWorldInstallPath)' == '' and '$(RIMWORLD_INSTALL_PATH)' != ''">$(RIMWORLD_INSTALL_PATH)</RimWorldInstallPath>
+    <RimWorldInstallPath Condition="'$(RimWorldInstallPath)' == ''">D:\RimWorld</RimWorldInstallPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" Version="3.0.0-rc.7" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('$(RimWorldInstallPath)\Assembly-CSharp.dll')">
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(RimWorldInstallPath)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('$(RimWorldInstallPath)\Waylith.dll')">
+    <Reference Include="Waylith">
+      <HintPath>$(RimWorldInstallPath)\Waylith.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('$(RimWorldInstallPath)\UnityStubs.dll')">
+    <Reference Include="UnityStubs">
+      <HintPath>$(RimWorldInstallPath)\UnityStubs.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup Condition="!Exists('$(RimWorldInstallPath)\Assembly-CSharp.dll')">
+    <PackageReference Include="Krafs.Rimworld.Ref" Version="1.7.5028" />
+  </ItemGroup>
+</Project>
