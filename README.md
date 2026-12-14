@@ -1,8 +1,8 @@
 # WeatherWise Visitors
 
-WeatherWise Visitors equips newly arriving humanlike visitors with one additional apparel item when the map's outdoor temperature is outside the pawn's current comfortable range. It leaves visitors' existing clothing untouched when the temperature is already comfortable.
+WeatherWise Visitors equips newly arriving humanlike visitors with compatible apparel so their comfortable temperature range extends beyond the map's current outdoor temperature. It preserves their existing clothing.
 
-The apparel is selected from the game's loaded apparel definitions by its cold or heat insulation stat. The game's apparel tracker is used to reject items that conflict with worn layers or cannot be worn by that pawn; existing apparel is never dropped to make room.
+The default comfort margin is 10°C, configurable from 0 to 50°C under **Options → Mod settings → WeatherWise Visitors**. In cold weather, the target comfortable lower limit is outdoor temperature minus the margin; in hot weather, the target upper limit is outdoor temperature plus the margin. For example, at -50°C with a 10°C margin, the target lower limit is -60°C or colder. Candidates are evaluated by the resulting pawn comfort stat after wear, not by their standalone insulation stat. The mod adds the best available compatible apparel until the target is met or no further improvement is possible; it will not drop existing apparel to make room.
 
 ## Compatibility and build
 
