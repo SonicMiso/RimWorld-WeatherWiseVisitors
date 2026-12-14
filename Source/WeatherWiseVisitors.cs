@@ -3,9 +3,48 @@ using System.Linq;
 using HarmonyLib;
 using RimWorld;
 using Verse;
+using UnityEngine;
 
 namespace WeatherWiseVisitors
 {
+    public sealed class WeatherWiseVisitorsSettings : ModSettings
+    {
+        public float temperatureMargin = 10f;
+
+        public override void ExposeData()
+        {
+            Scribe_Values.Look(ref temperatureMargin, "temperatureMargin", 10f);
+            temperatureMargin = Mathf.Clamp(temperatureMargin, 0f, 50f);
+            base.ExposeData();
+        }
+    }
+
+    public sealed class WeatherWiseVisitorsMod : Mod
+    {
+        private static WeatherWiseVisitorsSettings settings;
+
+        internal static WeatherWiseVisitorsSettings Settings => settings;
+
+        public WeatherWiseVisitorsMod(ModContentPack content) : base(content)
+        {
+            settings = GetSettings<WeatherWiseVisitorsSettings>();
+        }
+
+        public override string SettingsCategory()
+        {
+            return "WeatherWise Visitors";
+        }
+
+        public override void DoSettingsWindowContents(Rect inRect)
+        {
+            Listing_Standard listing = new Listing_Standard();
+            listing.Begin(inRect);
+            listing.Label("Visitor comfort margin: " + settings.temperatureMargin.ToString("0") + " °C");
+            settings.temperatureMargin = listing.Slider(settings.temperatureMargin, 0f, 50f);
+            listing.End();
+        }
+    }
+
     [StaticConstructorOnStartup]
     internal static class ModBootstrap
     {
@@ -45,59 +84,89 @@ namespace WeatherWiseVisitors
 
         private static void EquipForTemperature(Pawn pawn, float outdoorTemperature)
         {
-            StatDef comfortStat;
-            StatDef insulationStat;
+            float margin = WeatherWiseVisitorsMod.Settings.temperatureMargin;
+            EnsureComfortMargin(pawn, StatDefOf.ComfyTemperatureMin, outdoorTemperature - margin, cold: true);
+            EnsureComfortMargin(pawn, StatDefOf.ComfyTemperatureMax, outdoorTemperature + margin, cold: false);
+        }
 
-            if (outdoorTemperature < pawn.GetStatValue(StatDefOf.ComfyTemperatureMin))
-            {
-                comfortStat = StatDefOf.ComfyTemperatureMin;
-                insulationStat = StatDefOf.Insulation_Cold;
-            }
-            else if (outdoorTemperature > pawn.GetStatValue(StatDefOf.ComfyTemperatureMax))
-            {
-                comfortStat = StatDefOf.ComfyTemperatureMax;
-                insulationStat = StatDefOf.Insulation_Heat;
-            }
-            else
-            {
-                return;
-            }
+        private static void EnsureComfortMargin(Pawn pawn, StatDef comfortStat, float target, bool cold)
+        {
+            List<ThingDef> apparelDefs = DefDatabase<ThingDef>.AllDefsListForReading
+                .Where(def => def.IsApparel)
+                .ToList();
 
-            IEnumerable<ThingDef> apparelDefs = DefDatabase<ThingDef>.AllDefsListForReading
-                .Where(def => def.IsApparel && !pawn.apparel.WornApparel.Any(worn => worn.def == def))
-                .OrderByDescending(def => def.GetStatValueAbstract(insulationStat))
-                .Where(def => def.GetStatValueAbstract(insulationStat) > 0f);
-
-            foreach (ThingDef apparelDef in apparelDefs)
+            while (cold
+                ? pawn.GetStatValue(comfortStat) > target
+                : pawn.GetStatValue(comfortStat) < target)
             {
-                ThingDef stuff = apparelDef.MadeFromStuff ? GenStuff.DefaultStuffFor(apparelDef) : null;
-                if (apparelDef.MadeFromStuff && stuff == null)
+                ThingDef bestDef = null;
+                ThingDef bestStuff = null;
+                float currentValue = pawn.GetStatValue(comfortStat);
+                float bestValue = currentValue;
+                bool bestMeetsTarget = false;
+
+                foreach (ThingDef apparelDef in apparelDefs)
                 {
-                    continue;
-                }
+                    if (pawn.apparel.WornApparel.Any(worn => worn.def == apparelDef))
+                    {
+                        continue;
+                    }
 
-                Apparel apparel = ThingMaker.MakeThing(apparelDef, stuff) as Apparel;
-                if (apparel == null)
-                {
-                    continue;
-                }
+                    ThingDef stuff = apparelDef.MadeFromStuff ? GenStuff.DefaultStuffFor(apparelDef) : null;
+                    if (apparelDef.MadeFromStuff && stuff == null)
+                    {
+                        continue;
+                    }
 
-                if (apparel.GetStatValue(insulationStat) <= 0f ||
-                    !pawn.apparel.CanWearWithoutDroppingAnything(apparel.def))
-                {
+                    Apparel apparel = ThingMaker.MakeThing(apparelDef, stuff) as Apparel;
+                    if (apparel == null)
+                    {
+                        continue;
+                    }
+
+                    if (!pawn.apparel.CanWearWithoutDroppingAnything(apparel.def))
+                    {
+                        apparel.Destroy(DestroyMode.Vanish);
+                        continue;
+                    }
+
+                    pawn.apparel.Wear(apparel, dropReplacedApparel: false);
+                    float candidateValue = pawn.GetStatValue(comfortStat);
+                    pawn.apparel.Remove(apparel);
                     apparel.Destroy(DestroyMode.Vanish);
-                    continue;
+
+                    bool candidateMeetsTarget = cold ? candidateValue <= target : candidateValue >= target;
+                    bool improves = cold ? candidateValue < currentValue : candidateValue > currentValue;
+                    bool isBetter = improves &&
+                        (bestDef == null ||
+                         (candidateMeetsTarget && !bestMeetsTarget) ||
+                         (candidateMeetsTarget == bestMeetsTarget &&
+                          (cold ? candidateValue > bestValue : candidateValue < bestValue)) ||
+                         (!bestMeetsTarget && !candidateMeetsTarget &&
+                          (cold ? candidateValue < bestValue : candidateValue > bestValue)));
+
+                    if (isBetter)
+                    {
+                        bestDef = apparelDef;
+                        bestStuff = stuff;
+                        bestValue = candidateValue;
+                        bestMeetsTarget = candidateMeetsTarget;
+                    }
                 }
 
-                float previousComfortLimit = pawn.GetStatValue(comfortStat);
-                pawn.apparel.Wear(apparel, dropReplacedApparel: false);
-                if (pawn.GetStatValue(comfortStat) > previousComfortLimit)
+                if (bestDef == null)
                 {
                     return;
                 }
 
-                pawn.apparel.Remove(apparel);
-                apparel.Destroy(DestroyMode.Vanish);
+                Apparel bestApparel = ThingMaker.MakeThing(bestDef, bestStuff) as Apparel;
+                if (bestApparel == null || !pawn.apparel.CanWearWithoutDroppingAnything(bestApparel.def))
+                {
+                    bestApparel?.Destroy(DestroyMode.Vanish);
+                    return;
+                }
+
+                pawn.apparel.Wear(bestApparel, dropReplacedApparel: false);
             }
         }
 
