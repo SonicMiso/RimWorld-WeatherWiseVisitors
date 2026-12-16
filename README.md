@@ -6,7 +6,7 @@ The default comfort margin is 10°C, configurable from 0 to 50°C under **Option
 
 The same settings page includes **Destroy replaced apparel**, enabled by default. When enabled, only clothing that conflicts with a newly selected item is removed and destroyed directly; it is not dropped or transferred to a guest inventory. Disable it to use RimWorld's normal apparel replacement/drop behavior (which Hospitality may redirect into a guest's inventory). Non-conflicting existing clothing is preserved, and temporary outfit evaluation restores the original worn-apparel order.
 
-Hospitality integration is optional. When Hospitality is loaded, the mod dynamically patches its `SpawnGroupUtility.SpawnVisitor` method and equips the returned/listed pawns that actually spawned on that map. There is no compile-time reference to Hospitality, so the mod still loads without it. Hospitality is listed as a soft metadata dependency and load-order hint.
+Hospitality integration is optional. When Hospitality is loaded, the mod dynamically patches its `SpawnGroupUtility.SpawnVisitor` method and equips the returned/listed pawns that actually spawned on that map. There is no compile-time reference or required `modDependencies` entry for Hospitality; its `loadAfter` entry is only a load-order hint.
 
 ## Compatibility and build
 

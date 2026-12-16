@@ -14,11 +14,6 @@
       <displayName>Harmony</displayName>
       <steamWorkshopUrl>https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077</steamWorkshopUrl>
     </li>
-    <li>
-      <packageId>Orion.Hospitality</packageId>
-      <displayName>Hospitality (Continued)</displayName>
-      <steamWorkshopUrl>steam://url/CommunityFilePage/753498552</steamWorkshopUrl>
-    </li>
   </modDependencies>
   <loadAfter>
     <li>Orion.Hospitality</li>
