@@ -22,6 +22,6 @@ The resulting `Assemblies\WeatherWiseVisitors.dll` can be loaded from this mod f
 
 ## Release package
 
-The `dist\WeatherWiseVisitors-v1.0.0.zip` package contains a `WeatherWiseVisitors` top-level folder. Copy or extract that folder into RimWorld's `Mods` directory.
+The `dist\WeatherWiseVisitors-v1.1.0.zip` package contains a `WeatherWiseVisitors` top-level folder. Copy or extract that folder into RimWorld's `Mods` directory.
 
-Release tags are created only after this repository's release workflow exists on the default branch. Merging the workflow PR and then pushing `v1.0.0` will run `.github/workflows/release.yml`, validate `modVersion`, build the mod, create the GitHub Release, and attach the ZIP. The tag must remain `v1.0.0` unless `About.xml`'s `modVersion` is updated in the same change.
+Release tags are created only after this repository's release workflow exists on the default branch. Merging the workflow PR and then pushing `v1.1.0` will run `.github/workflows/release.yml`, validate the tag against `About.xml`'s `modVersion`, build the mod, create the GitHub Release, and attach the ZIP.
