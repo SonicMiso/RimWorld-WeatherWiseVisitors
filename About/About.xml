@@ -3,7 +3,7 @@
   <packageId>SonicMiso.WeatherWiseVisitors</packageId>
   <name>WeatherWise Visitors</name>
   <author>SonicMiso</author>
-  <description>Equips arriving visitors with compatible clothing to meet a player-configurable comfort margin around outdoor temperatures.</description>
+  <description>Equips arriving visitors with compatible clothing to meet a player-configurable comfort margin around outdoor temperatures, including Hospitality guests.</description>
   <modVersion>1.0.0</modVersion>
   <supportedVersions>
     <li>1.7</li>
@@ -14,5 +14,13 @@
       <displayName>Harmony</displayName>
       <steamWorkshopUrl>https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077</steamWorkshopUrl>
     </li>
+    <li>
+      <packageId>Orion.Hospitality</packageId>
+      <displayName>Hospitality (Continued)</displayName>
+      <steamWorkshopUrl>steam://url/CommunityFilePage/753498552</steamWorkshopUrl>
+    </li>
   </modDependencies>
+  <loadAfter>
+    <li>Orion.Hospitality</li>
+  </loadAfter>
 </ModMetaData>
