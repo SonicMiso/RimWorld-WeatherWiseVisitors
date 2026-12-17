@@ -3,7 +3,7 @@
   <packageId>SonicMiso.WeatherWiseVisitors</packageId>
   <name>WeatherWise Visitors</name>
   <author>SonicMiso</author>
-  <description>Equips arriving visitors with compatible clothing to meet a player-configurable comfort margin around outdoor temperatures, including Hospitality guests.</description>
+  <description>Selects a compatible visitor outfit to match a randomized comfort margin around outdoor temperatures, including Hospitality guests.</description>
   <modVersion>1.1.0</modVersion>
   <supportedVersions>
     <li>1.7</li>

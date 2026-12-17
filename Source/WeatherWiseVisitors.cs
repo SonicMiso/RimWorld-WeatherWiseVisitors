@@ -94,6 +94,9 @@ namespace WeatherWiseVisitors
     [HarmonyPatch(typeof(IncidentWorker_VisitorGroup), "TryExecuteWorker")]
     internal static class VisitorGroupSpawnPatch
     {
+        private const int OutfitBeamWidth = 32;
+        private const int MaxOutfitPieces = 6;
+
         private static void Prefix(IncidentParms parms, out SpawnSnapshot __state)
         {
             Map map = parms.target as Map;
@@ -121,172 +124,232 @@ namespace WeatherWiseVisitors
 
         internal static void EquipForTemperature(Pawn pawn, float outdoorTemperature)
         {
-            float margin = WeatherWiseVisitorsMod.Settings.temperatureMargin;
-            EnsureComfortMargin(pawn, StatDefOf.ComfyTemperatureMin, outdoorTemperature - margin, cold: true);
-            EnsureComfortMargin(pawn, StatDefOf.ComfyTemperatureMax, outdoorTemperature + margin, cold: false);
-        }
-
-        private static void EnsureComfortMargin(Pawn pawn, StatDef comfortStat, float target, bool cold)
-        {
-            List<ThingDef> apparelDefs = DefDatabase<ThingDef>.AllDefsListForReading
-                .Where(def => def.IsApparel)
-                .ToList();
-
-            while (cold
-                ? pawn.GetStatValue(comfortStat) > target
-                : pawn.GetStatValue(comfortStat) < target)
+            if (pawn?.apparel == null || WeatherWiseVisitorsMod.Settings == null)
             {
-                ThingDef bestDef = null;
-                ThingDef bestStuff = null;
-                float currentValue = pawn.GetStatValue(comfortStat);
-                float bestValue = currentValue;
-                bool bestMeetsTarget = false;
+                return;
+            }
 
-                foreach (ThingDef apparelDef in apparelDefs)
+            float configuredMargin = WeatherWiseVisitorsMod.Settings.temperatureMargin;
+            float margin = GetEffectiveMargin(
+                configuredMargin,
+                configuredMargin == 0f ? 1f : Rand.Range(1.05f, 1.10f));
+            float targetMin = outdoorTemperature - margin;
+            float targetMax = outdoorTemperature + margin;
+            List<Apparel> originalApparel = pawn.apparel.WornApparel.ToList();
+            List<Apparel> newApparel = new List<Apparel>();
+            bool outfitCommitted = false;
+
+            try
+            {
+                foreach (Apparel apparel in originalApparel)
                 {
-                    if (pawn.apparel.WornApparel.Any(worn => worn.def == apparelDef))
+                    DetachApparelFromOwner(pawn, apparel);
+                }
+
+                List<ApparelChoice> outfit = FindBestOutfit(pawn, targetMin, targetMax);
+                foreach (ApparelChoice choice in outfit)
+                {
+                    Apparel apparel = ThingMaker.MakeThing(choice.Def, choice.Stuff) as Apparel;
+                    if (apparel == null || !ApparelUtility.HasPartsToWear(pawn, choice.Def))
                     {
-                        continue;
+                        apparel?.Destroy(DestroyMode.Vanish);
+                        return;
                     }
 
-                    if (!ApparelUtility.HasPartsToWear(pawn, apparelDef))
-                    {
-                        continue;
-                    }
+                    newApparel.Add(apparel);
+                }
 
-                    ThingDef stuff = apparelDef.MadeFromStuff ? GenStuff.DefaultStuffFor(apparelDef) : null;
-                    if (apparelDef.MadeFromStuff && stuff == null)
+                if (!WeatherWiseVisitorsMod.Settings.destroyReplacedApparel)
+                {
+                    RestoreApparel(pawn, originalApparel, originalApparel);
+                    foreach (Apparel apparel in originalApparel)
                     {
-                        continue;
+                        if (!pawn.apparel.TryDrop(apparel))
+                        {
+                            return;
+                        }
                     }
+                }
 
-                    Apparel apparel = ThingMaker.MakeThing(apparelDef, stuff) as Apparel;
-                    if (apparel == null)
+                foreach (Apparel apparel in newApparel)
+                {
+                    pawn.apparel.Wear(apparel, dropReplacedApparel: false);
+                    if (!pawn.apparel.WornApparel.Contains(apparel))
                     {
-                        continue;
+                        return;
                     }
+                }
 
-                    List<Apparel> wornBeforeTrial = pawn.apparel.WornApparel.ToList();
-                    List<Apparel> replacedForTrial = GetConflictingApparel(pawn, apparelDef);
-                    float candidateValue = currentValue;
-                    bool trialSucceeded = false;
+                outfitCommitted = true;
+            }
+            finally
+            {
+                if (!outfitCommitted)
+                {
                     try
                     {
-                        foreach (Apparel replaced in replacedForTrial)
+                        foreach (Apparel apparel in newApparel)
                         {
-                            pawn.apparel.Remove(replaced);
-                        }
+                            if (apparel.Destroyed)
+                            {
+                                continue;
+                            }
 
-                        if (!pawn.apparel.CanWearWithoutDroppingAnything(apparel.def))
-                        {
-                            continue;
-                        }
+                            DetachApparelFromOwner(pawn, apparel);
+                            if (apparel.Spawned)
+                            {
+                                apparel.DeSpawn(DestroyMode.Vanish);
+                            }
 
-                        pawn.apparel.Wear(apparel, dropReplacedApparel: false);
-                        trialSucceeded = pawn.apparel.WornApparel.Contains(apparel);
-                        if (trialSucceeded)
-                        {
-                            candidateValue = pawn.GetStatValue(comfortStat);
+                            apparel.Destroy(DestroyMode.Vanish);
                         }
                     }
                     finally
                     {
-                        if (pawn.apparel.WornApparel.Contains(apparel))
-                        {
-                            pawn.apparel.Remove(apparel);
-                        }
-
-                        RestoreApparel(pawn, wornBeforeTrial, replacedForTrial);
-                        if (!apparel.Destroyed)
-                        {
-                            apparel.Destroy(DestroyMode.Vanish);
-                        }
-                    }
-
-                    if (!trialSucceeded)
-                    {
-                        continue;
-                    }
-
-                    bool candidateMeetsTarget = cold ? candidateValue <= target : candidateValue >= target;
-                    bool improves = cold ? candidateValue < currentValue : candidateValue > currentValue;
-                    bool isBetter = improves &&
-                        (bestDef == null ||
-                         (candidateMeetsTarget && !bestMeetsTarget) ||
-                         (candidateMeetsTarget == bestMeetsTarget &&
-                          (cold ? candidateValue > bestValue : candidateValue < bestValue)) ||
-                         (!bestMeetsTarget && !candidateMeetsTarget &&
-                          (cold ? candidateValue < bestValue : candidateValue > bestValue)));
-
-                    if (isBetter)
-                    {
-                        bestDef = apparelDef;
-                        bestStuff = stuff;
-                        bestValue = candidateValue;
-                        bestMeetsTarget = candidateMeetsTarget;
+                        RestoreApparel(pawn, originalApparel, originalApparel);
                     }
                 }
+            }
 
-                if (bestDef == null)
+            if (WeatherWiseVisitorsMod.Settings.destroyReplacedApparel)
+            {
+                foreach (Apparel apparel in originalApparel)
                 {
-                    return;
-                }
-
-                if (!TryEquipApparel(pawn, bestDef, bestStuff))
-                {
-                    return;
+                    DestroyReplacedApparel(pawn, apparel);
                 }
             }
         }
 
-        private static bool TryEquipApparel(Pawn pawn, ThingDef apparelDef, ThingDef stuff)
+        internal static float GetEffectiveMargin(float configuredMargin, float randomFactor)
         {
-            Apparel apparel = ThingMaker.MakeThing(apparelDef, stuff) as Apparel;
-            if (apparel == null || !ApparelUtility.HasPartsToWear(pawn, apparelDef))
+            if (configuredMargin <= 0f)
             {
-                apparel?.Destroy(DestroyMode.Vanish);
-                return false;
+                return 0f;
             }
 
-            List<Apparel> wornBeforeEquip = pawn.apparel.WornApparel.ToList();
-            List<Apparel> replacedApparel = GetConflictingApparel(pawn, apparelDef);
-            bool destroyReplaced = WeatherWiseVisitorsMod.Settings.destroyReplacedApparel;
-            bool equipped = false;
+            return configuredMargin * Mathf.Clamp(randomFactor, 1.05f, 1.10f);
+        }
 
-            try
+        private static List<ApparelChoice> FindBestOutfit(Pawn pawn, float targetMin, float targetMax)
+        {
+            float baseMin = pawn.GetStatValue(StatDefOf.ComfyTemperatureMin);
+            float baseMax = pawn.GetStatValue(StatDefOf.ComfyTemperatureMax);
+            List<ApparelChoice> choices = BuildApparelChoices(pawn, baseMin, baseMax);
+            List<OutfitNode> beam = new List<OutfitNode>
             {
-                if (destroyReplaced)
-                {
-                    foreach (Apparel replaced in replacedApparel)
-                    {
-                        pawn.apparel.Remove(replaced);
-                    }
+                new OutfitNode(new List<ApparelChoice>(), -1, baseMin, baseMax)
+            };
+            List<OutfitNode> finalists = new List<OutfitNode>(beam);
 
-                    if (!pawn.apparel.CanWearWithoutDroppingAnything(apparel.def))
+            for (int depth = 0; depth < MaxOutfitPieces && beam.Count > 0; depth++)
+            {
+                List<OutfitNode> expanded = new List<OutfitNode>();
+                foreach (OutfitNode node in beam)
+                {
+                    for (int index = node.NextChoiceIndex + 1; index < choices.Count; index++)
                     {
-                        return false;
+                        ApparelChoice choice = choices[index];
+                        if (node.Items.Any(item =>
+                                item.Def == choice.Def ||
+                                !ApparelUtility.CanWearTogether(choice.Def, item.Def, pawn.RaceProps.body)))
+                        {
+                            continue;
+                        }
+
+                        List<ApparelChoice> items = new List<ApparelChoice>(node.Items) { choice };
+                        expanded.Add(new OutfitNode(
+                            items,
+                            index,
+                            node.EstimatedMin + choice.MinDelta,
+                            node.EstimatedMax + choice.MaxDelta));
                     }
                 }
 
-                pawn.apparel.Wear(apparel, dropReplacedApparel: !destroyReplaced);
-                equipped = pawn.apparel.WornApparel.Contains(apparel);
-                if (!equipped)
+                expanded.Sort((left, right) => CompareOutfits(
+                    left.EstimatedMin,
+                    left.EstimatedMax,
+                    left.Items.Count,
+                    right.EstimatedMin,
+                    right.EstimatedMax,
+                    right.Items.Count,
+                    targetMin,
+                    targetMax));
+                beam = expanded.Take(OutfitBeamWidth).ToList();
+                finalists.AddRange(beam);
+            }
+
+            List<ScoredOutfit> scored = new List<ScoredOutfit>();
+            foreach (OutfitNode finalist in finalists)
+            {
+                if (TryEvaluateOutfit(pawn, finalist.Items, out float min, out float max))
                 {
-                    return false;
+                    scored.Add(new ScoredOutfit(finalist.Items, min, max));
                 }
             }
-            finally
+
+            if (scored.Count == 0)
             {
-                if (!equipped)
+                return new List<ApparelChoice>();
+            }
+
+            scored.Sort((left, right) => CompareOutfits(
+                left.Min,
+                left.Max,
+                left.Items.Count,
+                right.Min,
+                right.Max,
+                right.Items.Count,
+                targetMin,
+                targetMax));
+            ScoredOutfit best = scored[0];
+            List<ScoredOutfit> equallyGood = scored
+                .Where(candidate => SameOutfitScore(candidate, best, targetMin, targetMax))
+                .ToList();
+            return equallyGood[Rand.Range(0, equallyGood.Count)].Items;
+        }
+
+        private static List<ApparelChoice> BuildApparelChoices(Pawn pawn, float baseMin, float baseMax)
+        {
+            List<ApparelChoice> choices = new List<ApparelChoice>();
+            foreach (ThingDef apparelDef in DefDatabase<ThingDef>.AllDefsListForReading.Where(def => def.IsApparel))
+            {
+                if (!ApparelUtility.HasPartsToWear(pawn, apparelDef))
+                {
+                    continue;
+                }
+
+                ThingDef stuff = apparelDef.MadeFromStuff ? GenStuff.DefaultStuffFor(apparelDef) : null;
+                if (apparelDef.MadeFromStuff && stuff == null)
+                {
+                    continue;
+                }
+
+                Apparel apparel = ThingMaker.MakeThing(apparelDef, stuff) as Apparel;
+                if (apparel == null || !apparel.PawnCanWear(pawn))
+                {
+                    apparel?.Destroy(DestroyMode.Vanish);
+                    continue;
+                }
+
+                bool worn = false;
+                try
+                {
+                    pawn.apparel.Wear(apparel, dropReplacedApparel: false);
+                    worn = pawn.apparel.WornApparel.Contains(apparel);
+                    if (worn)
+                    {
+                        choices.Add(new ApparelChoice(
+                            apparelDef,
+                            stuff,
+                            pawn.GetStatValue(StatDefOf.ComfyTemperatureMin) - baseMin,
+                            pawn.GetStatValue(StatDefOf.ComfyTemperatureMax) - baseMax));
+                    }
+                }
+                finally
                 {
                     if (pawn.apparel.WornApparel.Contains(apparel))
                     {
                         pawn.apparel.Remove(apparel);
-                    }
-
-                    if (destroyReplaced)
-                    {
-                        RestoreApparel(pawn, wornBeforeEquip, replacedApparel);
                     }
 
                     if (!apparel.Destroyed)
@@ -296,24 +359,107 @@ namespace WeatherWiseVisitors
                 }
             }
 
-            if (destroyReplaced)
-            {
-                foreach (Apparel replaced in replacedApparel)
-                {
-                    DestroyReplacedApparel(pawn, replaced);
-                }
-            }
-
-            RestoreApparelOrder(pawn, wornBeforeEquip);
-            return true;
+            ShuffleChoices(choices);
+            return choices;
         }
 
-        private static List<Apparel> GetConflictingApparel(Pawn pawn, ThingDef apparelDef)
+        private static void ShuffleChoices(List<ApparelChoice> choices)
         {
-            // Match Pawn_ApparelTracker.Wear so only clothes the game would replace are removed.
-            return pawn.apparel.WornApparel
-                .Where(worn => !ApparelUtility.CanWearTogether(apparelDef, worn.def, pawn.RaceProps.body))
-                .ToList();
+            for (int i = choices.Count - 1; i > 0; i--)
+            {
+                int swapIndex = Rand.Range(0, i + 1);
+                ApparelChoice choice = choices[i];
+                choices[i] = choices[swapIndex];
+                choices[swapIndex] = choice;
+            }
+        }
+
+        private static bool TryEvaluateOutfit(Pawn pawn, List<ApparelChoice> choices, out float min, out float max)
+        {
+            List<Apparel> trialApparel = new List<Apparel>(choices.Count);
+            min = pawn.GetStatValue(StatDefOf.ComfyTemperatureMin);
+            max = pawn.GetStatValue(StatDefOf.ComfyTemperatureMax);
+
+            try
+            {
+                foreach (ApparelChoice choice in choices)
+                {
+                    Apparel apparel = ThingMaker.MakeThing(choice.Def, choice.Stuff) as Apparel;
+                    if (apparel == null || !apparel.PawnCanWear(pawn))
+                    {
+                        apparel?.Destroy(DestroyMode.Vanish);
+                        return false;
+                    }
+
+                    trialApparel.Add(apparel);
+                    pawn.apparel.Wear(apparel, dropReplacedApparel: false);
+                    if (!pawn.apparel.WornApparel.Contains(apparel))
+                    {
+                        return false;
+                    }
+                }
+
+                min = pawn.GetStatValue(StatDefOf.ComfyTemperatureMin);
+                max = pawn.GetStatValue(StatDefOf.ComfyTemperatureMax);
+                return true;
+            }
+            finally
+            {
+                foreach (Apparel apparel in trialApparel)
+                {
+                    if (pawn.apparel.WornApparel.Contains(apparel))
+                    {
+                        pawn.apparel.Remove(apparel);
+                    }
+
+                    if (!apparel.Destroyed)
+                    {
+                        apparel.Destroy(DestroyMode.Vanish);
+                    }
+                }
+            }
+        }
+
+        private static int CompareOutfits(
+            float leftMin,
+            float leftMax,
+            int leftCount,
+            float rightMin,
+            float rightMax,
+            int rightCount,
+            float targetMin,
+            float targetMax)
+        {
+            GetOutfitScore(leftMin, leftMax, targetMin, targetMax, out float leftShortfall, out float leftExcess);
+            GetOutfitScore(rightMin, rightMax, targetMin, targetMax, out float rightShortfall, out float rightExcess);
+            int compare = leftShortfall.CompareTo(rightShortfall);
+            if (compare != 0)
+            {
+                return compare;
+            }
+
+            compare = leftExcess.CompareTo(rightExcess);
+            return compare != 0 ? compare : leftCount.CompareTo(rightCount);
+        }
+
+        private static void GetOutfitScore(
+            float min,
+            float max,
+            float targetMin,
+            float targetMax,
+            out float shortfall,
+            out float excess)
+        {
+            shortfall = Mathf.Max(0f, min - targetMin) + Mathf.Max(0f, targetMax - max);
+            excess = Mathf.Max(0f, targetMin - min) + Mathf.Max(0f, max - targetMax);
+        }
+
+        private static bool SameOutfitScore(ScoredOutfit left, ScoredOutfit right, float targetMin, float targetMax)
+        {
+            GetOutfitScore(left.Min, left.Max, targetMin, targetMax, out float leftShortfall, out float leftExcess);
+            GetOutfitScore(right.Min, right.Max, targetMin, targetMax, out float rightShortfall, out float rightExcess);
+            return Mathf.Abs(leftShortfall - rightShortfall) < 0.01f &&
+                   Mathf.Abs(leftExcess - rightExcess) < 0.01f;
         }
 
         private static void DestroyReplacedApparel(Pawn pawn, Apparel apparel)
@@ -408,6 +554,52 @@ namespace WeatherWiseVisitors
             {
                 Map = map;
                 ExistingPawns = existingPawns;
+            }
+        }
+
+        private sealed class ApparelChoice
+        {
+            public readonly ThingDef Def;
+            public readonly ThingDef Stuff;
+            public readonly float MinDelta;
+            public readonly float MaxDelta;
+
+            public ApparelChoice(ThingDef def, ThingDef stuff, float minDelta, float maxDelta)
+            {
+                Def = def;
+                Stuff = stuff;
+                MinDelta = minDelta;
+                MaxDelta = maxDelta;
+            }
+        }
+
+        private sealed class OutfitNode
+        {
+            public readonly List<ApparelChoice> Items;
+            public readonly int NextChoiceIndex;
+            public readonly float EstimatedMin;
+            public readonly float EstimatedMax;
+
+            public OutfitNode(List<ApparelChoice> items, int nextChoiceIndex, float estimatedMin, float estimatedMax)
+            {
+                Items = items;
+                NextChoiceIndex = nextChoiceIndex;
+                EstimatedMin = estimatedMin;
+                EstimatedMax = estimatedMax;
+            }
+        }
+
+        private sealed class ScoredOutfit
+        {
+            public readonly List<ApparelChoice> Items;
+            public readonly float Min;
+            public readonly float Max;
+
+            public ScoredOutfit(List<ApparelChoice> items, float min, float max)
+            {
+                Items = items;
+                Min = min;
+                Max = max;
             }
         }
     }
