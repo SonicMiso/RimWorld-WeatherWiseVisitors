@@ -147,6 +147,11 @@ namespace WeatherWiseVisitors
                 }
 
                 List<ApparelChoice> outfit = FindBestOutfit(pawn, targetMin, targetMax);
+                if (!HasUsableOutfit(outfit?.Count ?? 0))
+                {
+                    return;
+                }
+
                 foreach (ApparelChoice choice in outfit)
                 {
                     Apparel apparel = ThingMaker.MakeThing(choice.Def, choice.Stuff) as Apparel;
@@ -230,6 +235,11 @@ namespace WeatherWiseVisitors
             return configuredMargin * Mathf.Clamp(randomFactor, 1.05f, 1.10f);
         }
 
+        internal static bool HasUsableOutfit(int apparelCount)
+        {
+            return apparelCount > 0;
+        }
+
         private static List<ApparelChoice> FindBestOutfit(Pawn pawn, float targetMin, float targetMax)
         {
             float baseMin = pawn.GetStatValue(StatDefOf.ComfyTemperatureMin);
@@ -239,7 +249,7 @@ namespace WeatherWiseVisitors
             {
                 new OutfitNode(new List<ApparelChoice>(), -1, baseMin, baseMax)
             };
-            List<OutfitNode> finalists = new List<OutfitNode>(beam);
+            List<OutfitNode> finalists = new List<OutfitNode>();
 
             for (int depth = 0; depth < MaxOutfitPieces && beam.Count > 0; depth++)
             {
@@ -289,7 +299,7 @@ namespace WeatherWiseVisitors
 
             if (scored.Count == 0)
             {
-                return new List<ApparelChoice>();
+                return null;
             }
 
             scored.Sort((left, right) => CompareOutfits(

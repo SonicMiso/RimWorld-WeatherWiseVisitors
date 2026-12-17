@@ -43,30 +43,66 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $root = "release-stage/WeatherWiseVisitors"
-          New-Item -ItemType Directory -Force $root | Out-Null
-          Copy-Item "About" -Destination $root -Recurse
-          Copy-Item "Assemblies" -Destination $root -Recurse
-          Copy-Item "README.md" -Destination $root
-
           New-Item -ItemType Directory -Force "dist" | Out-Null
           $zip = "dist/WeatherWiseVisitors-$tag.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
-          Compress-Archive -Path $root -DestinationPath $zip
+          Add-Type -AssemblyName System.IO.Compression
 
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $required = @(
-            "WeatherWiseVisitors/About/About.xml",
-            "WeatherWiseVisitors/Assemblies/WeatherWiseVisitors.dll",
-            "WeatherWiseVisitors/README.md"
+          $files = @(
+            @{ Source = "About/About.xml"; Entry = "WeatherWiseVisitors/About/About.xml" },
+            @{ Source = "Assemblies/WeatherWiseVisitors.dll"; Entry = "WeatherWiseVisitors/Assemblies/WeatherWiseVisitors.dll" },
+            @{ Source = "README.md"; Entry = "WeatherWiseVisitors/README.md" }
           )
-          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
-          $entries = $archive.Entries.FullName
-          $archive.Dispose()
-          foreach ($entry in $required) {
-            if ($entries -notcontains $entry) {
-              throw "Release ZIP is missing '$entry'."
+
+          $stream = [System.IO.File]::Open(
+            $zip,
+            [System.IO.FileMode]::CreateNew,
+            [System.IO.FileAccess]::ReadWrite,
+            [System.IO.FileShare]::None
+          )
+          $archive = $null
+          try {
+            $archive = [System.IO.Compression.ZipArchive]::new(
+              $stream,
+              [System.IO.Compression.ZipArchiveMode]::Create,
+              $true
+            )
+            foreach ($file in $files) {
+              $entry = $archive.CreateEntry(
+                [string]$file.Entry,
+                [System.IO.Compression.CompressionLevel]::Optimal
+              )
+              $entryStream = $entry.Open()
+              $sourceStream = [System.IO.File]::OpenRead([string]$file.Source)
+              try {
+                $sourceStream.CopyTo($entryStream)
+              }
+              finally {
+                $sourceStream.Dispose()
+                $entryStream.Dispose()
+              }
             }
+          }
+          finally {
+            if ($null -ne $archive) { $archive.Dispose() }
+            $stream.Dispose()
+          }
+
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+          }
+          finally {
+            $archive.Dispose()
+          }
+
+          $requiredEntries = @($files | ForEach-Object { [string]$_.Entry })
+          if ($entries.Count -ne $requiredEntries.Count -or
+              (Compare-Object ($entries | Sort-Object) ($requiredEntries | Sort-Object))) {
+            throw "Release ZIP entries do not match the expected package contents: $($entries -join ', ')"
+          }
+          if ($entries | Where-Object { $_.Contains('\') }) {
+            throw "Release ZIP contains a non-standard backslash path."
           }
 
       - name: Create GitHub Release
