@@ -300,7 +300,7 @@ namespace WeatherWiseVisitors
             {
                 foreach (Apparel replaced in replacedApparel)
                 {
-                    replaced.Destroy(DestroyMode.Vanish);
+                    DestroyReplacedApparel(pawn, replaced);
                 }
             }
 
@@ -310,9 +310,27 @@ namespace WeatherWiseVisitors
 
         private static List<Apparel> GetConflictingApparel(Pawn pawn, ThingDef apparelDef)
         {
+            // Match Pawn_ApparelTracker.Wear so only clothes the game would replace are removed.
             return pawn.apparel.WornApparel
                 .Where(worn => !ApparelUtility.CanWearTogether(apparelDef, worn.def, pawn.RaceProps.body))
                 .ToList();
+        }
+
+        private static void DestroyReplacedApparel(Pawn pawn, Apparel apparel)
+        {
+            DetachApparelFromOwner(pawn, apparel);
+            if (!apparel.Destroyed)
+            {
+                apparel.Destroy(DestroyMode.Vanish);
+            }
+
+            if (!apparel.Destroyed ||
+                apparel.ParentHolder != null ||
+                pawn.apparel.WornApparel.Contains(apparel) ||
+                (pawn.inventory != null && pawn.inventory.innerContainer.Contains(apparel)))
+            {
+                Log.Error("[WeatherWise Visitors] Replaced apparel could not be fully removed from " + pawn + ".");
+            }
         }
 
         private static void RestoreApparel(Pawn pawn, List<Apparel> originalOrder, List<Apparel> removedApparel)
@@ -321,11 +339,32 @@ namespace WeatherWiseVisitors
             {
                 if (!apparel.Destroyed && !pawn.apparel.WornApparel.Contains(apparel))
                 {
+                    DetachApparelFromOwner(pawn, apparel);
                     pawn.apparel.Wear(apparel, dropReplacedApparel: false);
                 }
             }
 
             RestoreApparelOrder(pawn, originalOrder);
+        }
+
+        private static void DetachApparelFromOwner(Pawn pawn, Apparel apparel)
+        {
+            if (pawn.apparel.WornApparel.Contains(apparel))
+            {
+                pawn.apparel.Remove(apparel);
+            }
+
+            if (pawn.inventory != null && pawn.inventory.innerContainer.Contains(apparel))
+            {
+                pawn.inventory.innerContainer.Remove(apparel);
+            }
+
+            IThingHolder holder = apparel.ParentHolder;
+            ThingOwner owner = holder?.GetDirectlyHeldThings();
+            if (owner != null && owner.Contains(apparel))
+            {
+                owner.Remove(apparel);
+            }
         }
 
         private static void RestoreApparelOrder(Pawn pawn, List<Apparel> originalOrder)
