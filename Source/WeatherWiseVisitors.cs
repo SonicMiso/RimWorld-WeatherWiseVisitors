@@ -321,7 +321,7 @@ namespace WeatherWiseVisitors
         private static List<ApparelChoice> BuildApparelChoices(Pawn pawn, float baseMin, float baseMax)
         {
             List<ApparelChoice> choices = new List<ApparelChoice>();
-            foreach (ThingDef apparelDef in DefDatabase<ThingDef>.AllDefsListForReading.Where(def => def.IsApparel))
+            foreach (ThingDef apparelDef in DefDatabase<ThingDef>.AllDefsListForReading.Where(def => def.IsApparel && def.destroyable))
             {
                 if (!ApparelUtility.HasPartsToWear(pawn, apparelDef))
                 {
