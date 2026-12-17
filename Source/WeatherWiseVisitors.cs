@@ -348,11 +348,18 @@ namespace WeatherWiseVisitors
                     worn = pawn.apparel.WornApparel.Contains(apparel);
                     if (worn)
                     {
+                        float minDelta = pawn.GetStatValue(StatDefOf.ComfyTemperatureMin) - baseMin;
+                        float maxDelta = pawn.GetStatValue(StatDefOf.ComfyTemperatureMax) - baseMax;
+                        if (!HasTemperatureEffect(minDelta, maxDelta))
+                        {
+                            continue;
+                        }
+
                         choices.Add(new ApparelChoice(
                             apparelDef,
                             stuff,
-                            pawn.GetStatValue(StatDefOf.ComfyTemperatureMin) - baseMin,
-                            pawn.GetStatValue(StatDefOf.ComfyTemperatureMax) - baseMax));
+                            minDelta,
+                            maxDelta));
                     }
                 }
                 finally
@@ -371,6 +378,11 @@ namespace WeatherWiseVisitors
 
             ShuffleChoices(choices);
             return choices;
+        }
+
+        internal static bool HasTemperatureEffect(float minDelta, float maxDelta)
+        {
+            return !Mathf.Approximately(minDelta, 0f) || !Mathf.Approximately(maxDelta, 0f);
         }
 
         private static void ShuffleChoices(List<ApparelChoice> choices)
