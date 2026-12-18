@@ -13,11 +13,13 @@ namespace WeatherWiseVisitors
     {
         public float temperatureMargin = 10f;
         public bool destroyReplacedApparel = true;
+        public bool logOutfitGeneration;
 
         public override void ExposeData()
         {
             Scribe_Values.Look(ref temperatureMargin, "temperatureMargin", 10f);
             Scribe_Values.Look(ref destroyReplacedApparel, "destroyReplacedApparel", true);
+            Scribe_Values.Look(ref logOutfitGeneration, "logOutfitGeneration", false);
             temperatureMargin = Mathf.Clamp(temperatureMargin, 0f, 50f);
             base.ExposeData();
         }
@@ -46,6 +48,7 @@ namespace WeatherWiseVisitors
             listing.Label("Visitor comfort margin: " + settings.temperatureMargin.ToString("0") + " °C");
             settings.temperatureMargin = listing.Slider(settings.temperatureMargin, 0f, 50f);
             listing.CheckboxLabeled("Destroy replaced apparel", ref settings.destroyReplacedApparel);
+            listing.CheckboxLabeled("Log visitor outfit generation", ref settings.logOutfitGeneration);
             listing.End();
         }
     }
@@ -138,91 +141,133 @@ namespace WeatherWiseVisitors
             List<Apparel> originalApparel = pawn.apparel.WornApparel.ToList();
             List<Apparel> newApparel = new List<Apparel>();
             bool outfitCommitted = false;
+            List<ApparelChoice> selectedOutfit = null;
+            string result = "rolled back (unexpected failure)";
 
             try
             {
-                foreach (Apparel apparel in originalApparel)
+                try
                 {
-                    DetachApparelFromOwner(pawn, apparel);
-                }
-
-                List<ApparelChoice> outfit = FindBestOutfit(pawn, targetMin, targetMax);
-                if (!HasUsableOutfit(outfit?.Count ?? 0))
-                {
-                    return;
-                }
-
-                foreach (ApparelChoice choice in outfit)
-                {
-                    Apparel apparel = ThingMaker.MakeThing(choice.Def, choice.Stuff) as Apparel;
-                    if (apparel == null || !ApparelUtility.HasPartsToWear(pawn, choice.Def))
+                    foreach (Apparel apparel in originalApparel)
                     {
-                        apparel?.Destroy(DestroyMode.Vanish);
+                        DetachApparelFromOwner(pawn, apparel);
+                    }
+
+                    List<ApparelChoice> outfit = FindBestOutfit(pawn, targetMin, targetMax);
+                    if (!HasUsableOutfit(outfit?.Count ?? 0))
+                    {
+                        result = "rolled back (no usable outfit found)";
                         return;
                     }
 
-                    newApparel.Add(apparel);
-                }
-
-                if (!WeatherWiseVisitorsMod.Settings.destroyReplacedApparel)
-                {
-                    RestoreApparel(pawn, originalApparel, originalApparel);
-                    foreach (Apparel apparel in originalApparel)
+                    selectedOutfit = outfit;
+                    foreach (ApparelChoice choice in outfit)
                     {
-                        if (!pawn.apparel.TryDrop(apparel))
+                        Apparel apparel = ThingMaker.MakeThing(choice.Def, choice.Stuff) as Apparel;
+                        if (apparel == null || !ApparelUtility.HasPartsToWear(pawn, choice.Def))
                         {
+                            apparel?.Destroy(DestroyMode.Vanish);
+                            result = "rolled back (selected apparel could not be created or worn)";
+                            return;
+                        }
+
+                        newApparel.Add(apparel);
+                    }
+
+                    if (!WeatherWiseVisitorsMod.Settings.destroyReplacedApparel)
+                    {
+                        RestoreApparel(pawn, originalApparel, originalApparel);
+                        foreach (Apparel apparel in originalApparel)
+                        {
+                            if (!pawn.apparel.TryDrop(apparel))
+                            {
+                                result = "rolled back (original apparel could not be dropped)";
+                                return;
+                            }
+                        }
+                    }
+
+                    foreach (Apparel apparel in newApparel)
+                    {
+                        pawn.apparel.Wear(apparel, dropReplacedApparel: false);
+                        if (!pawn.apparel.WornApparel.Contains(apparel))
+                        {
+                            result = "rolled back (selected apparel could not be equipped)";
                             return;
                         }
                     }
-                }
 
-                foreach (Apparel apparel in newApparel)
+                    outfitCommitted = true;
+                    result = "equipped";
+                }
+                finally
                 {
-                    pawn.apparel.Wear(apparel, dropReplacedApparel: false);
-                    if (!pawn.apparel.WornApparel.Contains(apparel))
+                    if (!outfitCommitted)
                     {
-                        return;
+                        try
+                        {
+                            foreach (Apparel apparel in newApparel)
+                            {
+                                if (apparel.Destroyed)
+                                {
+                                    continue;
+                                }
+
+                                DetachApparelFromOwner(pawn, apparel);
+                                if (apparel.Spawned)
+                                {
+                                    apparel.DeSpawn(DestroyMode.Vanish);
+                                }
+
+                                apparel.Destroy(DestroyMode.Vanish);
+                            }
+                        }
+                        finally
+                        {
+                            RestoreApparel(pawn, originalApparel, originalApparel);
+                        }
                     }
                 }
 
-                outfitCommitted = true;
+                if (WeatherWiseVisitorsMod.Settings.destroyReplacedApparel)
+                {
+                    foreach (Apparel apparel in originalApparel)
+                    {
+                        DestroyReplacedApparel(pawn, apparel);
+                    }
+                }
             }
             finally
             {
-                if (!outfitCommitted)
+                if (WeatherWiseVisitorsMod.Settings.logOutfitGeneration)
                 {
-                    try
-                    {
-                        foreach (Apparel apparel in newApparel)
-                        {
-                            if (apparel.Destroyed)
-                            {
-                                continue;
-                            }
-
-                            DetachApparelFromOwner(pawn, apparel);
-                            if (apparel.Spawned)
-                            {
-                                apparel.DeSpawn(DestroyMode.Vanish);
-                            }
-
-                            apparel.Destroy(DestroyMode.Vanish);
-                        }
-                    }
-                    finally
-                    {
-                        RestoreApparel(pawn, originalApparel, originalApparel);
-                    }
+                    LogOutfitAttempt(pawn, outdoorTemperature, margin, targetMin, targetMax, selectedOutfit, result);
                 }
             }
+        }
 
-            if (WeatherWiseVisitorsMod.Settings.destroyReplacedApparel)
-            {
-                foreach (Apparel apparel in originalApparel)
-                {
-                    DestroyReplacedApparel(pawn, apparel);
-                }
-            }
+        private static void LogOutfitAttempt(
+            Pawn pawn,
+            float outdoorTemperature,
+            float margin,
+            float targetMin,
+            float targetMax,
+            List<ApparelChoice> outfit,
+            string result)
+        {
+            string selectedApparel = outfit == null || outfit.Count == 0
+                ? "none"
+                : string.Join(", ", outfit.Select(choice =>
+                    choice.Stuff == null
+                        ? choice.Def.label
+                        : choice.Stuff.label + " " + choice.Def.label));
+            Log.Message(
+                "[WeatherWise Visitors] Visitor outfit " + result +
+                " for " + pawn.LabelShort +
+                "; outdoor temperature: " + outdoorTemperature.ToString("0.0") + " °C" +
+                "; effective margin: " + margin.ToString("0.0") + " °C" +
+                "; target comfort range: " + targetMin.ToString("0.0") + " to " + targetMax.ToString("0.0") + " °C" +
+                "; selected outfit: " + selectedApparel + ".");
         }
 
         internal static float GetEffectiveMargin(float configuredMargin, float randomFactor)
