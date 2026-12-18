@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>WeatherWiseVisitors.FocusedTests</AssemblyName>
+    <RootNamespace>WeatherWiseVisitors.FocusedTests</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Source\WeatherWiseVisitors.csproj" />
+  </ItemGroup>
+</Project>

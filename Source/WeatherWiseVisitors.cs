@@ -11,16 +11,16 @@ namespace WeatherWiseVisitors
 {
     public sealed class WeatherWiseVisitorsSettings : ModSettings
     {
-        public float temperatureMargin = 10f;
+        public int comfortRangePreset = 1;
         public bool destroyReplacedApparel = true;
         public bool logOutfitGeneration;
 
         public override void ExposeData()
         {
-            Scribe_Values.Look(ref temperatureMargin, "temperatureMargin", 10f);
+            Scribe_Values.Look(ref comfortRangePreset, "comfortRangePreset", 1);
             Scribe_Values.Look(ref destroyReplacedApparel, "destroyReplacedApparel", true);
             Scribe_Values.Look(ref logOutfitGeneration, "logOutfitGeneration", false);
-            temperatureMargin = Mathf.Clamp(temperatureMargin, 0f, 50f);
+            comfortRangePreset = Mathf.Clamp(comfortRangePreset, 0, 2);
             base.ExposeData();
         }
     }
@@ -45,8 +45,22 @@ namespace WeatherWiseVisitors
         {
             Listing_Standard listing = new Listing_Standard();
             listing.Begin(inRect);
-            listing.Label("Visitor comfort margin: " + settings.temperatureMargin.ToString("0") + " °C");
-            settings.temperatureMargin = listing.Slider(settings.temperatureMargin, 0f, 50f);
+            listing.Label("Adaptive comfort range (based on absolute outdoor map temperature)");
+            if (listing.RadioButton("Loose (50%)", settings.comfortRangePreset == 0))
+            {
+                settings.comfortRangePreset = 0;
+            }
+
+            if (listing.RadioButton("Moderate (30%)", settings.comfortRangePreset == 1))
+            {
+                settings.comfortRangePreset = 1;
+            }
+
+            if (listing.RadioButton("Close-fitting (10%)", settings.comfortRangePreset == 2))
+            {
+                settings.comfortRangePreset = 2;
+            }
+
             listing.CheckboxLabeled("Destroy replaced apparel", ref settings.destroyReplacedApparel);
             listing.CheckboxLabeled("Log visitor outfit generation", ref settings.logOutfitGeneration);
             listing.End();
@@ -132,10 +146,10 @@ namespace WeatherWiseVisitors
                 return;
             }
 
-            float configuredMargin = WeatherWiseVisitorsMod.Settings.temperatureMargin;
             float margin = GetEffectiveMargin(
-                configuredMargin,
-                configuredMargin == 0f ? 1f : Rand.Range(1.05f, 1.10f));
+                outdoorTemperature,
+                WeatherWiseVisitorsMod.Settings.comfortRangePreset,
+                Rand.Range(1.05f, 1.10f));
             float targetMin = outdoorTemperature - margin;
             float targetMax = outdoorTemperature + margin;
             List<Apparel> originalApparel = pawn.apparel.WornApparel.ToList();
@@ -153,10 +167,10 @@ namespace WeatherWiseVisitors
                         DetachApparelFromOwner(pawn, apparel);
                     }
 
-                    List<ApparelChoice> outfit = FindBestOutfit(pawn, targetMin, targetMax);
+                    List<ApparelChoice> outfit = FindBestOutfit(pawn, targetMin, targetMax, outdoorTemperature);
                     if (!HasUsableOutfit(outfit?.Count ?? 0))
                     {
-                        result = "rolled back (no usable outfit found)";
+                        result = "rolled back (no outfit keeps the pawn comfortable at the outdoor temperature; original apparel retained)";
                         return;
                     }
 
@@ -195,6 +209,15 @@ namespace WeatherWiseVisitors
                             result = "rolled back (selected apparel could not be equipped)";
                             return;
                         }
+                    }
+
+                    if (!IsComfortableAtTemperature(
+                            pawn.GetStatValue(StatDefOf.ComfyTemperatureMin),
+                            pawn.GetStatValue(StatDefOf.ComfyTemperatureMax),
+                            outdoorTemperature))
+                    {
+                        result = "rolled back (equipped outfit did not preserve comfort at the outdoor temperature)";
+                        return;
                     }
 
                     outfitCommitted = true;
@@ -270,14 +293,24 @@ namespace WeatherWiseVisitors
                 "; selected outfit: " + selectedApparel + ".");
         }
 
-        internal static float GetEffectiveMargin(float configuredMargin, float randomFactor)
+        internal static float GetRangeMultiplier(int comfortRangePreset)
         {
-            if (configuredMargin <= 0f)
+            switch (comfortRangePreset)
             {
-                return 0f;
+                case 0:
+                    return 0.50f;
+                case 2:
+                    return 0.10f;
+                default:
+                    return 0.30f;
             }
+        }
 
-            return configuredMargin * Mathf.Clamp(randomFactor, 1.05f, 1.10f);
+        internal static float GetEffectiveMargin(float outdoorTemperature, int comfortRangePreset, float randomFactor)
+        {
+            return Math.Abs(outdoorTemperature) *
+                   GetRangeMultiplier(comfortRangePreset) *
+                   Math.Clamp(randomFactor, 1.05f, 1.10f);
         }
 
         internal static bool HasUsableOutfit(int apparelCount)
@@ -285,7 +318,11 @@ namespace WeatherWiseVisitors
             return apparelCount > 0;
         }
 
-        private static List<ApparelChoice> FindBestOutfit(Pawn pawn, float targetMin, float targetMax)
+        private static List<ApparelChoice> FindBestOutfit(
+            Pawn pawn,
+            float targetMin,
+            float targetMax,
+            float outdoorTemperature)
         {
             float baseMin = pawn.GetStatValue(StatDefOf.ComfyTemperatureMin);
             float baseMax = pawn.GetStatValue(StatDefOf.ComfyTemperatureMax);
@@ -328,7 +365,8 @@ namespace WeatherWiseVisitors
                     right.EstimatedMax,
                     right.Items.Count,
                     targetMin,
-                    targetMax));
+                    targetMax,
+                    outdoorTemperature));
                 beam = expanded.Take(OutfitBeamWidth).ToList();
                 finalists.AddRange(beam);
             }
@@ -342,25 +380,53 @@ namespace WeatherWiseVisitors
                 }
             }
 
-            if (scored.Count == 0)
+            return SelectBestScoredOutfit(scored, targetMin, targetMax, outdoorTemperature)?.Items;
+        }
+
+        internal static ScoredOutfit SelectBestScoredOutfit(
+            List<ScoredOutfit> scored,
+            float targetMin,
+            float targetMax,
+            float outdoorTemperature)
+        {
+            List<ScoredOutfit> comfortable = scored
+                .Where(candidate => IsComfortableAtTemperature(candidate.Min, candidate.Max, outdoorTemperature))
+                .ToList();
+            if (comfortable.Count == 0)
             {
                 return null;
             }
 
-            scored.Sort((left, right) => CompareOutfits(
+            comfortable.Sort((left, right) => CompareOutfits(
                 left.Min,
                 left.Max,
-                left.Items.Count,
+                left.Items?.Count ?? 0,
                 right.Min,
                 right.Max,
-                right.Items.Count,
+                right.Items?.Count ?? 0,
                 targetMin,
-                targetMax));
-            ScoredOutfit best = scored[0];
-            List<ScoredOutfit> equallyGood = scored
+                targetMax,
+                outdoorTemperature));
+            ScoredOutfit best = comfortable[0];
+            List<ScoredOutfit> equallyGood = comfortable
                 .Where(candidate => SameOutfitScore(candidate, best, targetMin, targetMax))
                 .ToList();
-            return equallyGood[Rand.Range(0, equallyGood.Count)].Items;
+            return equallyGood.Count == 1 ? equallyGood[0] : ChooseRandomOutfit(equallyGood);
+        }
+
+        private static ScoredOutfit ChooseRandomOutfit(List<ScoredOutfit> equallyGood)
+        {
+            return equallyGood[Rand.Range(0, equallyGood.Count)];
+        }
+
+        internal static bool IsComfortableAtTemperature(float min, float max, float temperature)
+        {
+            return min <= temperature && temperature <= max;
+        }
+
+        private static float GetComfortShortfall(float min, float max, float temperature)
+        {
+            return Math.Max(0f, min - temperature) + Math.Max(0f, temperature - max);
         }
 
         private static List<ApparelChoice> BuildApparelChoices(Pawn pawn, float baseMin, float baseMax)
@@ -495,11 +561,19 @@ namespace WeatherWiseVisitors
             float rightMax,
             int rightCount,
             float targetMin,
-            float targetMax)
+            float targetMax,
+            float outdoorTemperature)
         {
+            int compare = GetComfortShortfall(leftMin, leftMax, outdoorTemperature)
+                .CompareTo(GetComfortShortfall(rightMin, rightMax, outdoorTemperature));
+            if (compare != 0)
+            {
+                return compare;
+            }
+
             GetOutfitScore(leftMin, leftMax, targetMin, targetMax, out float leftShortfall, out float leftExcess);
             GetOutfitScore(rightMin, rightMax, targetMin, targetMax, out float rightShortfall, out float rightExcess);
-            int compare = leftShortfall.CompareTo(rightShortfall);
+            compare = leftShortfall.CompareTo(rightShortfall);
             if (compare != 0)
             {
                 return compare;
@@ -517,16 +591,16 @@ namespace WeatherWiseVisitors
             out float shortfall,
             out float excess)
         {
-            shortfall = Mathf.Max(0f, min - targetMin) + Mathf.Max(0f, targetMax - max);
-            excess = Mathf.Max(0f, targetMin - min) + Mathf.Max(0f, max - targetMax);
+            shortfall = Math.Max(0f, min - targetMin) + Math.Max(0f, targetMax - max);
+            excess = Math.Max(0f, targetMin - min) + Math.Max(0f, max - targetMax);
         }
 
         private static bool SameOutfitScore(ScoredOutfit left, ScoredOutfit right, float targetMin, float targetMax)
         {
             GetOutfitScore(left.Min, left.Max, targetMin, targetMax, out float leftShortfall, out float leftExcess);
             GetOutfitScore(right.Min, right.Max, targetMin, targetMax, out float rightShortfall, out float rightExcess);
-            return Mathf.Abs(leftShortfall - rightShortfall) < 0.01f &&
-                   Mathf.Abs(leftExcess - rightExcess) < 0.01f;
+            return Math.Abs(leftShortfall - rightShortfall) < 0.01f &&
+                   Math.Abs(leftExcess - rightExcess) < 0.01f;
         }
 
         private static void DestroyReplacedApparel(Pawn pawn, Apparel apparel)
@@ -624,7 +698,7 @@ namespace WeatherWiseVisitors
             }
         }
 
-        private sealed class ApparelChoice
+        internal sealed class ApparelChoice
         {
             public readonly ThingDef Def;
             public readonly ThingDef Stuff;
@@ -656,13 +730,13 @@ namespace WeatherWiseVisitors
             }
         }
 
-        private sealed class ScoredOutfit
+        internal sealed class ScoredOutfit
         {
-            public readonly List<ApparelChoice> Items;
-            public readonly float Min;
-            public readonly float Max;
+            internal readonly List<ApparelChoice> Items;
+            internal readonly float Min;
+            internal readonly float Max;
 
-            public ScoredOutfit(List<ApparelChoice> items, float min, float max)
+            internal ScoredOutfit(List<ApparelChoice> items, float min, float max)
             {
                 Items = items;
                 Min = min;
