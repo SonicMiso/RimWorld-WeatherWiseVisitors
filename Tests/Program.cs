@@ -10,8 +10,11 @@ namespace WeatherWiseVisitors.FocusedTests
         {
             TestPresetMultipliersAndTemperatureMargins();
             TestPerPawnRandomFactorBounds();
-            TestComfortableFallbackSelection();
-            TestNoComfortableOutfitReturnsNoSelection();
+            TestCurrentPresetStopsPromotion();
+            TestLooseToModerateToCloseFallback();
+            TestCloseFallbackToZeroMargin();
+            TestClosestOutfitScoring();
+            TestNoConstructibleOutfitReturnsNoSelection();
             Console.WriteLine("All focused temperature and outfit-selection checks passed.");
             return 0;
         }
@@ -36,40 +39,136 @@ namespace WeatherWiseVisitors.FocusedTests
             Equal("Random factor clamped above", 16.5f, VisitorGroupSpawnPatch.GetEffectiveMargin(50f, 1, 2f));
         }
 
-        private static void TestComfortableFallbackSelection()
+        private static void TestCurrentPresetStopsPromotion()
         {
-            List<VisitorGroupSpawnPatch.ScoredOutfit> candidates = new List<VisitorGroupSpawnPatch.ScoredOutfit>
-            {
-                new VisitorGroupSpawnPatch.ScoredOutfit(null, -9f, 20f),
-                new VisitorGroupSpawnPatch.ScoredOutfit(null, -5f, 25f),
-                new VisitorGroupSpawnPatch.ScoredOutfit(null, -20f, 9f)
-            };
+            List<float> attemptedMargins = new List<float>();
+            VisitorGroupSpawnPatch.ScoredOutfit selected = VisitorGroupSpawnPatch.SelectFirstPresetOutfit(
+                1,
+                -20f,
+                1.07f,
+                (targetMin, targetMax) =>
+                {
+                    attemptedMargins.Add((targetMax - targetMin) / 2f);
+                    return new List<VisitorGroupSpawnPatch.ScoredOutfit>
+                    {
+                        new VisitorGroupSpawnPatch.ScoredOutfit(null, targetMin, targetMax)
+                    };
+                },
+                out int selectedPreset,
+                out float selectedMargin);
 
-            VisitorGroupSpawnPatch.ScoredOutfit selected =
-                VisitorGroupSpawnPatch.SelectBestScoredOutfit(candidates, -10f, 30f, 10f);
-            Equal("Best comfortable fallback minimum", -5f, selected.Min);
-            Equal("Best comfortable fallback maximum", 25f, selected.Max);
-
-            candidates.Add(new VisitorGroupSpawnPatch.ScoredOutfit(null, -10f, 30f));
-            selected = VisitorGroupSpawnPatch.SelectBestScoredOutfit(candidates, -10f, 30f, 10f);
-            Equal("Full target coverage is preferred", -10f, selected.Min);
-            Equal("Full target coverage upper bound", 30f, selected.Max);
-
-            True("Comfort includes temperature bounds", VisitorGroupSpawnPatch.IsComfortableAtTemperature(-5f, 25f, 25f));
-            False("Uncomfortable outfit is rejected", VisitorGroupSpawnPatch.IsComfortableAtTemperature(-20f, 9f, 10f));
+            True("Current preset finds a complete target outfit", selected != null);
+            Equal("Current preset is retained", 1f, selectedPreset);
+            Equal("One pawn-specific factor is used", 6.42f, selectedMargin);
+            Equal("A successful preset does not promote further", 1f, attemptedMargins.Count);
+            Equal("Current preset margin", 6.42f, attemptedMargins[0]);
         }
 
-        private static void TestNoComfortableOutfitReturnsNoSelection()
+        private static void TestLooseToModerateToCloseFallback()
         {
-            VisitorGroupSpawnPatch.ScoredOutfit selected = VisitorGroupSpawnPatch.SelectBestScoredOutfit(
+            List<float> attemptedMargins = new List<float>();
+            VisitorGroupSpawnPatch.ScoredOutfit selected = VisitorGroupSpawnPatch.SelectFirstPresetOutfit(
+                0,
+                -20f,
+                1.05f,
+                (targetMin, targetMax) =>
+                {
+                    attemptedMargins.Add((targetMax - targetMin) / 2f);
+                    return attemptedMargins.Count < 3
+                        ? new List<VisitorGroupSpawnPatch.ScoredOutfit>()
+                        : new List<VisitorGroupSpawnPatch.ScoredOutfit>
+                        {
+                            new VisitorGroupSpawnPatch.ScoredOutfit(null, targetMin, targetMax)
+                        };
+                },
+                out int selectedPreset,
+                out float selectedMargin);
+
+            True("Close preset eventually finds an outfit", selected != null);
+            Equal("Fallback reaches close-fitting preset", 2f, selectedPreset);
+            Equal("Same random factor is reused at loose", 10.5f, attemptedMargins[0]);
+            Equal("Same random factor is reused at moderate", 6.3f, attemptedMargins[1]);
+            Equal("Same random factor is reused at close", 2.1f, attemptedMargins[2]);
+            Equal("Close preset margin is reported", 2.1f, selectedMargin);
+        }
+
+        private static void TestCloseFallbackToZeroMargin()
+        {
+            int calls = 0;
+            VisitorGroupSpawnPatch.ScoredOutfit selected = VisitorGroupSpawnPatch.SelectFirstPresetOutfit(
+                2,
+                -20f,
+                1.05f,
+                (targetMin, targetMax) =>
+                {
+                    calls++;
+                    return new List<VisitorGroupSpawnPatch.ScoredOutfit>();
+                },
+                out int selectedPreset,
+                out float selectedMargin);
+
+            True("Close preset can miss all target combinations", selected == null);
+            Equal("Close stage is attempted once", 1f, calls);
+            Equal("No preset match is reported", -1f, selectedPreset);
+            Equal("Fallback reports zero margin", 0f, selectedMargin);
+
+            float temperature = -20f;
+            List<VisitorGroupSpawnPatch.ScoredOutfit> zeroMarginCandidates = new List<VisitorGroupSpawnPatch.ScoredOutfit>
+            {
+                new VisitorGroupSpawnPatch.ScoredOutfit(null, -20.5f, -19.5f)
+            };
+            selected = VisitorGroupSpawnPatch.SelectBestTargetCoveringOutfit(
+                zeroMarginCandidates,
+                temperature,
+                temperature,
+                temperature);
+            True("Zero-margin stage selects an outfit covering outdoor temperature", selected != null);
+            True("Zero-margin outfit is comfortable at outdoor temperature",
+                VisitorGroupSpawnPatch.IsComfortableAtTemperature(selected.Min, selected.Max, temperature));
+        }
+
+        private static void TestClosestOutfitScoring()
+        {
+            Equal("Above-temperature distance", 2f, VisitorGroupSpawnPatch.GetTemperatureDistance(12f, 20f, 10f));
+            Equal("Below-temperature distance", 2f, VisitorGroupSpawnPatch.GetTemperatureDistance(5f, 8f, 10f));
+            Equal("Covered temperature distance", 0f, VisitorGroupSpawnPatch.GetTemperatureDistance(5f, 15f, 10f));
+
+            VisitorGroupSpawnPatch.ScoredOutfit selected = VisitorGroupSpawnPatch.SelectClosestScoredOutfit(
                 new List<VisitorGroupSpawnPatch.ScoredOutfit>
                 {
-                    new VisitorGroupSpawnPatch.ScoredOutfit(null, -20f, 9f)
+                    new VisitorGroupSpawnPatch.ScoredOutfit(null, 12f, 20f),
+                    new VisitorGroupSpawnPatch.ScoredOutfit(null, 5f, 8f),
+                    new VisitorGroupSpawnPatch.ScoredOutfit(null, 11f, 14f)
                 },
-                -10f,
-                30f,
                 10f);
-            True("No comfortable outfit means no selection", selected == null);
+            Equal("Minimum comfort distance wins", 11f, selected.Min);
+            Equal("Closest outfit upper bound", 14f, selected.Max);
+
+            selected = VisitorGroupSpawnPatch.SelectClosestScoredOutfit(
+                new List<VisitorGroupSpawnPatch.ScoredOutfit>
+                {
+                    new VisitorGroupSpawnPatch.ScoredOutfit(null, 12f, 20f),
+                    new VisitorGroupSpawnPatch.ScoredOutfit(null, 5f, 8f)
+                },
+                10f);
+            Equal("Narrower range breaks equal-distance ties", 5f, selected.Min);
+            Equal("Narrower tie winner upper bound", 8f, selected.Max);
+
+            List<VisitorGroupSpawnPatch.ScoredOutfit> equalCandidates = new List<VisitorGroupSpawnPatch.ScoredOutfit>
+            {
+                new VisitorGroupSpawnPatch.ScoredOutfit(null, 12f, 20f),
+                new VisitorGroupSpawnPatch.ScoredOutfit(null, 12f, 20f)
+            };
+            selected = VisitorGroupSpawnPatch.SelectClosestScoredOutfit(equalCandidates, 10f, count => count - 1);
+            True("Exact score ties use the random-choice hook", ReferenceEquals(selected, equalCandidates[1]));
+        }
+
+        private static void TestNoConstructibleOutfitReturnsNoSelection()
+        {
+            VisitorGroupSpawnPatch.ScoredOutfit selected = VisitorGroupSpawnPatch.SelectClosestScoredOutfit(
+                new List<VisitorGroupSpawnPatch.ScoredOutfit>(),
+                10f);
+            True("No constructible outfit means no selection", selected == null);
             True("Empty outfit is not a usable replacement", !VisitorGroupSpawnPatch.HasUsableOutfit(0));
         }
 
