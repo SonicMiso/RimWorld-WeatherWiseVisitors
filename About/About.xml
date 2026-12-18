@@ -4,7 +4,7 @@
   <name>WeatherWise Visitors</name>
   <author>SonicMiso</author>
   <description>Selects a compatible visitor outfit to match a randomized comfort margin around outdoor temperatures, including Hospitality guests.</description>
-  <modVersion>1.1.1</modVersion>
+  <modVersion>1.1.2</modVersion>
   <supportedVersions>
     <li>1.7</li>
   </supportedVersions>
