@@ -113,6 +113,8 @@ namespace WeatherWiseVisitors
     {
         private const int OutfitBeamWidth = 32;
         private const int MaxOutfitPieces = 6;
+        private const string OxygenPackDefName = "VGE_Apparel_OxygenPack";
+        private const string OxygenCanisterDefName = "VGE_OxygenCanister";
 
         private static void Prefix(IncidentParms parms, out SpawnSnapshot __state)
         {
@@ -158,6 +160,7 @@ namespace WeatherWiseVisitors
             ScoredOutfit selectedScoredOutfit = null;
             bool closestFallback = false;
             string result = "rolled back (unexpected failure)";
+            CanisterSnapshot canisterSnapshot = CreateCanisterSnapshot(pawn.Map);
 
             try
             {
@@ -310,10 +313,110 @@ namespace WeatherWiseVisitors
             }
             finally
             {
-                if (WeatherWiseVisitorsMod.Settings.logOutfitGeneration)
+                try
                 {
-                    LogOutfitAttempt(pawn, outdoorTemperature, margin, targetMin, targetMax, selectedOutfit, result);
+                    CleanupNewCanisters(canisterSnapshot);
                 }
+                finally
+                {
+                    if (WeatherWiseVisitorsMod.Settings.logOutfitGeneration)
+                    {
+                        LogOutfitAttempt(pawn, outdoorTemperature, margin, targetMin, targetMax, selectedOutfit, result);
+                    }
+                }
+            }
+        }
+
+        internal static bool IsOxygenPackCandidate(string apparelDefName)
+        {
+            return !string.Equals(apparelDefName, OxygenPackDefName, StringComparison.Ordinal);
+        }
+
+        private static CanisterSnapshot CreateCanisterSnapshot(Map map)
+        {
+            if (map == null)
+            {
+                return null;
+            }
+
+            ThingDef canisterDef = DefDatabase<ThingDef>.GetNamedSilentFail(OxygenCanisterDefName);
+            if (canisterDef == null)
+            {
+                return null;
+            }
+
+            return new CanisterSnapshot(map, canisterDef, GetMapCanisterStacks(map, canisterDef));
+        }
+
+        private static List<CanisterCleanupPlanner.StackCount<Thing>> GetMapCanisterStacks(Map map, ThingDef canisterDef)
+        {
+            return map.listerThings.ThingsOfDef(canisterDef)
+                .Where(thing => thing != null && !thing.Destroyed)
+                .Select(thing => new CanisterCleanupPlanner.StackCount<Thing>(thing, thing.stackCount))
+                .ToList();
+        }
+
+        private static void CleanupNewCanisters(CanisterSnapshot snapshot)
+        {
+            if (snapshot == null)
+            {
+                return;
+            }
+
+            try
+            {
+                List<CanisterCleanupPlanner.StackRemoval<Thing>> removals = CanisterCleanupPlanner.BuildStackCleanupPlan(
+                    true,
+                    snapshot.Stacks,
+                    GetMapCanisterStacks(snapshot.Map, snapshot.Def));
+
+                foreach (CanisterCleanupPlanner.StackRemoval<Thing> removal in removals)
+                {
+                    Thing thing = removal.Thing;
+                    if (thing == null || thing.Destroyed || removal.Count <= 0)
+                    {
+                        continue;
+                    }
+
+                    int currentAddedCount = CanisterCleanupPlanner.GetRemovableCount(removal, thing.stackCount);
+                    if (currentAddedCount <= 0)
+                    {
+                        continue;
+                    }
+
+                    if (removal.PreservedCount == 0 && currentAddedCount >= thing.stackCount)
+                    {
+                        thing.Destroy(DestroyMode.Vanish);
+                        continue;
+                    }
+
+                    Thing addedStack = thing.SplitOff(currentAddedCount);
+                    if (addedStack == null)
+                    {
+                        Log.Error("[WeatherWise Visitors] Could not split newly added VGE oxygen canisters from an existing stack.");
+                        continue;
+                    }
+
+                    addedStack.Destroy(DestroyMode.Vanish);
+                }
+            }
+            catch (Exception exception)
+            {
+                Log.Error("[WeatherWise Visitors] Failed to clean up newly added VGE oxygen canisters: " + exception);
+            }
+        }
+
+        private sealed class CanisterSnapshot
+        {
+            internal readonly Map Map;
+            internal readonly ThingDef Def;
+            internal readonly List<CanisterCleanupPlanner.StackCount<Thing>> Stacks;
+
+            internal CanisterSnapshot(Map map, ThingDef def, List<CanisterCleanupPlanner.StackCount<Thing>> stacks)
+            {
+                Map = map;
+                Def = def;
+                Stacks = stacks;
             }
         }
 
@@ -586,7 +689,8 @@ namespace WeatherWiseVisitors
             neutralChoices = new List<ApparelChoice>();
             foreach (ThingDef apparelDef in DefDatabase<ThingDef>.AllDefsListForReading.Where(def => def.IsApparel && def.destroyable))
             {
-                if (!ApparelUtility.HasPartsToWear(pawn, apparelDef))
+                if (!IsOxygenPackCandidate(apparelDef.defName) ||
+                    !ApparelUtility.HasPartsToWear(pawn, apparelDef))
                 {
                     continue;
                 }

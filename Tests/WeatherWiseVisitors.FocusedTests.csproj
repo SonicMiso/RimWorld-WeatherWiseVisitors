@@ -6,9 +6,11 @@
     <RootNamespace>WeatherWiseVisitors.FocusedTests</RootNamespace>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
+    <DefineConstants>$(DefineConstants);FOCUSED_TESTS</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\Source\CanisterCleanupPlanner.cs" Link="CanisterCleanupPlanner.cs" />
     <ProjectReference Include="..\Source\WeatherWiseVisitors.csproj" />
   </ItemGroup>
 </Project>

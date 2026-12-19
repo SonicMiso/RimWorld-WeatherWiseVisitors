@@ -15,6 +15,9 @@ namespace WeatherWiseVisitors.FocusedTests
             TestCloseFallbackToZeroMargin();
             TestClosestOutfitScoring();
             TestNoConstructibleOutfitReturnsNoSelection();
+            TestOxygenPackCandidateFiltering();
+            TestMissingCanisterDefIsNoOp();
+            TestCanisterCleanupOnlyRemovesMapDelta();
             Console.WriteLine("All focused temperature and outfit-selection checks passed.");
             return 0;
         }
@@ -170,6 +173,114 @@ namespace WeatherWiseVisitors.FocusedTests
                 10f);
             True("No constructible outfit means no selection", selected == null);
             True("Empty outfit is not a usable replacement", !VisitorGroupSpawnPatch.HasUsableOutfit(0));
+        }
+
+        private static void TestOxygenPackCandidateFiltering()
+        {
+            True("VGE oxygen pack is filtered from all outfit candidate paths",
+                !VisitorGroupSpawnPatch.IsOxygenPackCandidate("VGE_Apparel_OxygenPack"));
+            True("Other apparel remains eligible for candidate evaluation",
+                VisitorGroupSpawnPatch.IsOxygenPackCandidate("Apparel_Parka"));
+        }
+
+        private static void TestMissingCanisterDefIsNoOp()
+        {
+            TestThing beforeThing = new TestThing("existing");
+            List<CanisterCleanupPlanner.StackRemoval<TestThing>> removals =
+                CanisterCleanupPlanner.BuildStackCleanupPlan(
+                    false,
+                    new List<CanisterCleanupPlanner.StackCount<TestThing>>
+                    {
+                        new CanisterCleanupPlanner.StackCount<TestThing>(beforeThing, 4)
+                    },
+                    new List<CanisterCleanupPlanner.StackCount<TestThing>>
+                    {
+                        new CanisterCleanupPlanner.StackCount<TestThing>(beforeThing, 6),
+                        new CanisterCleanupPlanner.StackCount<TestThing>(new TestThing("new"), 2)
+                    });
+            Equal("Missing VGE canister def is a no-op", 0f, removals.Count);
+        }
+
+        private static void TestCanisterCleanupOnlyRemovesMapDelta()
+        {
+            TestThing oldMapStack = new TestThing("old map stack");
+            TestThing newMapStack = new TestThing("new map stack");
+            TestThing otherMapItem = new TestThing("unrelated item");
+            TestThing pawnInventoryCanister = new TestThing("pawn inventory canister");
+            List<CanisterCleanupPlanner.StackRemoval<TestThing>> removals =
+                CanisterCleanupPlanner.BuildStackCleanupPlan(
+                    true,
+                    new List<CanisterCleanupPlanner.StackCount<TestThing>>
+                    {
+                        new CanisterCleanupPlanner.StackCount<TestThing>(oldMapStack, 7)
+                    },
+                    new List<CanisterCleanupPlanner.StackCount<TestThing>>
+                    {
+                        new CanisterCleanupPlanner.StackCount<TestThing>(oldMapStack, 10),
+                        new CanisterCleanupPlanner.StackCount<TestThing>(newMapStack, 2)
+                    });
+
+            Equal("Only old-stack increment and new map stack are removed", 2f, removals.Count);
+            True("Existing stack loses only the added canisters",
+                HasRemoval(removals, oldMapStack, 3, 7));
+            True("New map stack is fully removed",
+                HasRemoval(removals, newMapStack, 2, 0));
+            True("Pre-existing stack is not deleted",
+                !HasRemoval(removals, oldMapStack, 7, 0));
+            True("Unrelated items are untouched", !ContainsThing(removals, otherMapItem));
+            True("Pawn inventory canisters are untouched", !ContainsThing(removals, pawnInventoryCanister));
+            Equal("Cleanup planning does not mutate prior stack count", 7f, oldMapStack.OriginalCount);
+            Equal("Cleanup never removes below the prior stack count",
+                0f,
+                CanisterCleanupPlanner.GetRemovableCount(removals[0], 2));
+            Equal("Cleanup removes only the still-present increment",
+                1f,
+                CanisterCleanupPlanner.GetRemovableCount(removals[0], 8));
+        }
+
+        private static bool HasRemoval(
+            List<CanisterCleanupPlanner.StackRemoval<TestThing>> removals,
+            TestThing thing,
+            int count,
+            int preservedCount)
+        {
+            foreach (CanisterCleanupPlanner.StackRemoval<TestThing> removal in removals)
+            {
+                if (ReferenceEquals(removal.Thing, thing) &&
+                    removal.Count == count &&
+                    removal.PreservedCount == preservedCount)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool ContainsThing(
+            List<CanisterCleanupPlanner.StackRemoval<TestThing>> removals,
+            TestThing thing)
+        {
+            foreach (CanisterCleanupPlanner.StackRemoval<TestThing> removal in removals)
+            {
+                if (ReferenceEquals(removal.Thing, thing))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private sealed class TestThing
+        {
+            internal readonly string Name;
+            internal readonly int OriginalCount = 7;
+
+            internal TestThing(string name)
+            {
+                Name = name;
+            }
         }
 
         private static void Equal(string name, float expected, float actual)
