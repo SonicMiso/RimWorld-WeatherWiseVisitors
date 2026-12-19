@@ -8,6 +8,8 @@ The outfit search measures each destroyable wearable definition's individual tem
 
 The same settings page includes **Destroy replaced apparel**, enabled by default. When enabled, the pawn's original worn clothing is detached from its trackers and destroyed after the selected outfit is successfully equipped; it is not dropped or transferred to a guest inventory. Disable it to drop the original clothing using RimWorld's normal apparel tracking path (which Hospitality may redirect into a guest's inventory). If fitting or equipping fails, the original outfit is restored.
 
+When Vanilla Genetics Expanded is present, its oxygen pack apparel is excluded from outfit candidates. Each outfit attempt also snapshots only VGE oxygen-canister stacks on the target map and removes only new map canisters or counts added to those stacks during that synchronous attempt. Existing map canisters, pawn-held items, and unrelated items are left untouched. Canisters dropped later by another mod's job on a subsequent tick are outside this synchronous cleanup window.
+
 Enable **Log visitor outfit generation** on that page to write one summary message per outfit attempt to the RimWorld log. It is off by default. Each summary reports the result (including rollback), pawn, outdoor temperature, effective comfort margin and target range, and selected apparel; candidate outfit searches do not emit per-item logs.
 
 Hospitality integration is optional. When Hospitality is loaded, the mod dynamically patches its `SpawnGroupUtility.SpawnVisitor` method and equips the returned/listed pawns that actually spawned on that map. There is no compile-time reference or required `modDependencies` entry for Hospitality; its `loadAfter` entry is only a load-order hint.
