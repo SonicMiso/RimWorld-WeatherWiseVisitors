@@ -3,8 +3,8 @@
   <packageId>SonicMiso.WeatherWiseVisitors</packageId>
   <name>WeatherWise Visitors</name>
   <author>SonicMiso</author>
-  <description>Selects a compatible visitor outfit to match a randomized comfort margin around outdoor temperatures, including Hospitality guests.</description>
-  <modVersion>1.1.2</modVersion>
+  <description>Selects visitor outfits using adaptive comfort ranges, with optional VGE oxygen-canister protection, including Hospitality guests.</description>
+  <modVersion>1.1.5</modVersion>
   <supportedVersions>
     <li>1.7</li>
   </supportedVersions>
