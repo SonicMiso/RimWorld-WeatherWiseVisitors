@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using WeatherWiseVisitors;
 
 namespace WeatherWiseVisitors.FocusedTests
@@ -18,8 +19,329 @@ namespace WeatherWiseVisitors.FocusedTests
             TestOxygenPackCandidateFiltering();
             TestMissingCanisterDefIsNoOp();
             TestCanisterCleanupOnlyRemovesMapDelta();
-            Console.WriteLine("All focused temperature and outfit-selection checks passed.");
+            TestHospitalityProcessesOnlyCurrentResult();
+            TestHospitalityFilterAndSpawnVisitorBinding();
+            TestOutfitSearchRecoversBeamPrunedCoveringOutfit();
+            TestOutfitSearchSupportsMoreThanSixPiecesAndStuffVariants();
+            TestOutfitSearchFindsGlobalClosestOutfit();
+            TestOutfitSearchFallsBackWhenEffectsAreNotAdditive();
+            Console.WriteLine("All focused temperature, outfit-selection, and spawn-processing checks passed.");
             return 0;
+        }
+
+        private static void TestHospitalityProcessesOnlyCurrentResult()
+        {
+            object targetMap = new object();
+            List<TestVisitor> spawned = new List<TestVisitor>();
+            List<TestVisitor> processed = new List<TestVisitor>();
+            TestVisitor first = new TestVisitor("first", targetMap);
+            TestVisitor second = new TestVisitor("second", targetMap);
+            TestVisitor third = new TestVisitor("third", targetMap);
+            TestVisitor[] currentResults = { first, second, third };
+
+            foreach (TestVisitor currentResult in currentResults)
+            {
+                spawned.Add(currentResult);
+                if (HospitalityVisitorSpawnPatch.ShouldProcessReturnedPawn(
+                        currentResult,
+                        currentResult.Map,
+                        currentResult.Humanlike,
+                        currentResult.Spawned,
+                        currentResult.Map))
+                {
+                    processed.Add(currentResult);
+                }
+            }
+
+            True("Cumulative list contains the full group", spawned.Count == 3);
+            True("Each call processes only its returned pawn once",
+                processed.Count == 3 &&
+                ReferenceEquals(processed[0], first) &&
+                ReferenceEquals(processed[1], second) &&
+                ReferenceEquals(processed[2], third));
+        }
+
+        private static void TestHospitalityFilterAndSpawnVisitorBinding()
+        {
+            object targetMap = new object();
+            object otherMap = new object();
+            TestVisitor valid = new TestVisitor("valid", targetMap);
+
+            True("Valid spawned humanlike pawn on target map passes",
+                HospitalityVisitorSpawnPatch.ShouldProcessReturnedPawn(
+                    valid, targetMap, true, true, targetMap));
+            False("Null pawn is rejected",
+                HospitalityVisitorSpawnPatch.ShouldProcessReturnedPawn<TestVisitor, object>(
+                    null, targetMap, true, true, targetMap));
+            False("Null target map is rejected",
+                HospitalityVisitorSpawnPatch.ShouldProcessReturnedPawn(
+                    valid, null, true, true, targetMap));
+            False("Non-humanlike pawn is rejected",
+                HospitalityVisitorSpawnPatch.ShouldProcessReturnedPawn(
+                    valid, targetMap, false, true, targetMap));
+            False("Unspawned pawn is rejected",
+                HospitalityVisitorSpawnPatch.ShouldProcessReturnedPawn(
+                    valid, targetMap, true, false, targetMap));
+            False("Pawn on a different map is rejected",
+                HospitalityVisitorSpawnPatch.ShouldProcessReturnedPawn(
+                    valid, targetMap, true, true, otherMap));
+
+            True("SpawnVisitor return and argument-index mapping match Harmony postfix",
+                HospitalityVisitorSpawnPatch.HasExpectedSpawnVisitorBinding(
+                    "Verse.Pawn",
+                    new[]
+                    {
+                        "System.Collections.Generic.List<Verse.Pawn>",
+                        "Verse.Pawn",
+                        "Verse.Map",
+                        "Verse.IntVec3"
+                    },
+                    new[] { "__result", "__2" },
+                    new[] { "Verse.Pawn", "Verse.Map" }));
+            False("Wrong Harmony map index is rejected",
+                HospitalityVisitorSpawnPatch.HasExpectedSpawnVisitorBinding(
+                    "Verse.Pawn",
+                    new[]
+                    {
+                        "System.Collections.Generic.List<Verse.Pawn>",
+                        "Verse.Pawn",
+                        "Verse.Map",
+                        "Verse.IntVec3"
+                    },
+                    new[] { "__result", "__1" },
+                    new[] { "Verse.Pawn", "Verse.Map" }));
+            False("Changed target parameter order is rejected",
+                HospitalityVisitorSpawnPatch.HasExpectedSpawnVisitorBinding(
+                    "Verse.Pawn",
+                    new[]
+                    {
+                        "System.Collections.Generic.List<Verse.Pawn>",
+                        "Verse.Map",
+                        "Verse.Pawn",
+                        "Verse.IntVec3"
+                    },
+                    new[] { "__result", "__2" },
+                    new[] { "Verse.Pawn", "Verse.Map" }));
+        }
+
+        private static void TestOutfitSearchRecoversBeamPrunedCoveringOutfit()
+        {
+            TestChoice lower = new TestChoice("lower", "lower", -10f, 0f);
+            TestChoice upper = new TestChoice("upper", "upper", 0f, 10f);
+            List<TestChoice> firstExpansion = new List<TestChoice> { lower, upper };
+            List<List<OutfitSearchPlanner.Choice<TestChoice>>> groups = new List<List<OutfitSearchPlanner.Choice<TestChoice>>>
+            {
+                MakeGroup(lower),
+                MakeGroup(upper)
+            };
+
+            for (int i = 0; i < 32; i++)
+            {
+                TestChoice distractor = new TestChoice("distractor-" + i, "distractor-" + i, -10f, 9.5f);
+                firstExpansion.Add(distractor);
+                groups.Add(MakeGroup(distractor));
+            }
+
+            firstExpansion.Sort((left, right) => CompareFirstExpansion(left, right, -10f, 10f, 0f));
+            True("The old width-32 beam would retain only distractors at depth one",
+                firstExpansion.Take(32).All(choice => choice.Group.StartsWith("distractor-", StringComparison.Ordinal)));
+
+            OutfitSearchPlanner.Result<TestChoice> selected = OutfitSearchPlanner.FindBestCovering(
+                groups,
+                0f,
+                0f,
+                -10f,
+                10f,
+                0f,
+                CanCombineTestChoices,
+                EvaluateAdditiveTestOutfit,
+                count => 0);
+
+            True("Exact search finds the globally best two-piece covering outfit",
+                selected != null &&
+                selected.Items.Count == 2 &&
+                selected.Items.Any(choice => ReferenceEquals(choice, lower)) &&
+                selected.Items.Any(choice => ReferenceEquals(choice, upper)));
+            True("Compatibility pruning keeps the 34-group search bounded",
+                selected.VisitedNodes < 1024);
+        }
+
+        private static void TestOutfitSearchSupportsMoreThanSixPiecesAndStuffVariants()
+        {
+            List<List<OutfitSearchPlanner.Choice<TestChoice>>> sevenPieceGroups =
+                new List<List<OutfitSearchPlanner.Choice<TestChoice>>>();
+            for (int i = 0; i < 7; i++)
+            {
+                sevenPieceGroups.Add(MakeGroup(new TestChoice("piece-" + i, "piece-" + i, -1f, 1f)));
+            }
+
+            OutfitSearchPlanner.Result<TestChoice> sevenPieceOutfit = OutfitSearchPlanner.FindBestCovering(
+                sevenPieceGroups,
+                0f,
+                0f,
+                -7f,
+                7f,
+                0f,
+                (left, right) => true,
+                EvaluateAdditiveTestOutfit,
+                count => 0);
+            True("A covering outfit may contain more than six pieces",
+                sevenPieceOutfit != null && sevenPieceOutfit.Items.Count == 7);
+
+            TestChoice defaultStuff = new TestChoice("default cloth", "coat", -2f, 2f);
+            TestChoice nonDefaultStuff = new TestChoice("hyperweave", "coat", -8f, 8f);
+            OutfitSearchPlanner.Result<TestChoice> stuffOutfit = OutfitSearchPlanner.FindBestCovering(
+                new List<List<OutfitSearchPlanner.Choice<TestChoice>>>
+                {
+                    MakeGroup(defaultStuff, nonDefaultStuff)
+                },
+                0f,
+                0f,
+                -8f,
+                8f,
+                0f,
+                (left, right) => true,
+                EvaluateAdditiveTestOutfit,
+                count => 0);
+            True("A non-default Stuff variant is included in the searchable group",
+                stuffOutfit != null &&
+                stuffOutfit.Items.Count == 1 &&
+                ReferenceEquals(stuffOutfit.Items[0], nonDefaultStuff));
+        }
+
+        private static void TestOutfitSearchFindsGlobalClosestOutfit()
+        {
+            TestChoice wider = new TestChoice("wider", "wider", -8f, -9f);
+            TestChoice narrower = new TestChoice("narrower", "narrower", -8f, -9.5f);
+            TestChoice farther = new TestChoice("farther", "farther", -7f, -8f);
+            TestChoice neutral = new TestChoice("neutral", "neutral", 0f, 0f);
+            OutfitSearchPlanner.Result<TestChoice> selected = OutfitSearchPlanner.FindClosest(
+                new List<List<OutfitSearchPlanner.Choice<TestChoice>>>
+                {
+                    MakeGroup(wider),
+                    MakeGroup(narrower),
+                    MakeGroup(farther),
+                    MakeGroup(neutral)
+                },
+                10f,
+                12f,
+                0f,
+                (left, right) =>
+                    (ReferenceEquals(left, narrower) && ReferenceEquals(right, neutral)) ||
+                    (ReferenceEquals(left, neutral) && ReferenceEquals(right, narrower)),
+                (IReadOnlyList<TestChoice> items, out float min, out float max) =>
+                {
+                    EvaluateAdditiveTestOutfit(items, out min, out max);
+                    min += 10f;
+                    max += 12f;
+                    return true;
+                },
+                count => 0);
+
+            True("Closest fallback uses global distance, width, then garment count",
+                selected != null &&
+                selected.Items.Count == 1 &&
+                ReferenceEquals(selected.Items[0], narrower));
+        }
+
+        private static void TestOutfitSearchFallsBackWhenEffectsAreNotAdditive()
+        {
+            TestChoice lower = new TestChoice("lower", "lower", -1f, 0f);
+            TestChoice upper = new TestChoice("upper", "upper", 0f, 1f);
+            OutfitSearchPlanner.Result<TestChoice> selected = OutfitSearchPlanner.FindBestCovering(
+                new List<List<OutfitSearchPlanner.Choice<TestChoice>>>
+                {
+                    MakeGroup(lower),
+                    MakeGroup(upper)
+                },
+                0f,
+                0f,
+                    -1f,
+                    1f,
+                0f,
+                (left, right) => true,
+                (IReadOnlyList<TestChoice> items, out float min, out float max) =>
+                {
+                    EvaluateAdditiveTestOutfit(items, out min, out max);
+                    if (items.Count == 2)
+                    {
+                        min -= 1f;
+                        max += 1f;
+                    }
+
+                    return true;
+                },
+                count => 0);
+
+            True("Unexpected non-additive effects trigger exhaustive search and find the real outfit",
+                selected != null &&
+                selected.UsedExhaustiveFallback &&
+                selected.Items.Count == 2 &&
+                selected.Min == -2f &&
+                selected.Max == 2f);
+        }
+
+        private static List<OutfitSearchPlanner.Choice<TestChoice>> MakeGroup(params TestChoice[] choices)
+        {
+            return choices
+                .Select(choice => new OutfitSearchPlanner.Choice<TestChoice>(choice, choice.MinDelta, choice.MaxDelta))
+                .ToList();
+        }
+
+        private static bool CanCombineTestChoices(TestChoice left, TestChoice right)
+        {
+            bool lowerAndUpper =
+                (left.Name == "lower" && right.Name == "upper") ||
+                (left.Name == "upper" && right.Name == "lower");
+            return lowerAndUpper;
+        }
+
+        private static bool EvaluateAdditiveTestOutfit(
+            IReadOnlyList<TestChoice> items,
+            out float min,
+            out float max)
+        {
+            min = 0f;
+            max = 0f;
+            foreach (TestChoice choice in items)
+            {
+                min += choice.MinDelta;
+                max += choice.MaxDelta;
+            }
+
+            return true;
+        }
+
+        private static int CompareFirstExpansion(
+            TestChoice left,
+            TestChoice right,
+            float targetMin,
+            float targetMax,
+            float outdoorTemperature)
+        {
+            int comparison = GetTemperatureDistance(left.MinDelta, left.MaxDelta, outdoorTemperature)
+                .CompareTo(GetTemperatureDistance(right.MinDelta, right.MaxDelta, outdoorTemperature));
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            float leftShortfall = Math.Max(0f, left.MinDelta - targetMin) + Math.Max(0f, targetMax - left.MaxDelta);
+            float rightShortfall = Math.Max(0f, right.MinDelta - targetMin) + Math.Max(0f, targetMax - right.MaxDelta);
+            comparison = leftShortfall.CompareTo(rightShortfall);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            float leftExcess = Math.Max(0f, targetMin - left.MinDelta) + Math.Max(0f, left.MaxDelta - targetMax);
+            float rightExcess = Math.Max(0f, targetMin - right.MinDelta) + Math.Max(0f, right.MaxDelta - targetMax);
+            return leftExcess.CompareTo(rightExcess);
+        }
+
+        private static float GetTemperatureDistance(float min, float max, float temperature)
+        {
+            return Math.Max(0f, min - temperature) + Math.Max(0f, temperature - max);
         }
 
         private static void TestPresetMultipliersAndTemperatureMargins()
@@ -280,6 +602,36 @@ namespace WeatherWiseVisitors.FocusedTests
             internal TestThing(string name)
             {
                 Name = name;
+            }
+        }
+
+        private sealed class TestVisitor
+        {
+            internal readonly string Name;
+            internal readonly object Map;
+            internal readonly bool Humanlike = true;
+            internal readonly bool Spawned = true;
+
+            internal TestVisitor(string name, object map = null)
+            {
+                Name = name;
+                Map = map;
+            }
+        }
+
+        private sealed class TestChoice
+        {
+            internal readonly string Name;
+            internal readonly string Group;
+            internal readonly float MinDelta;
+            internal readonly float MaxDelta;
+
+            internal TestChoice(string name, string group, float minDelta, float maxDelta)
+            {
+                Name = name;
+                Group = group;
+                MinDelta = minDelta;
+                MaxDelta = maxDelta;
             }
         }
 
