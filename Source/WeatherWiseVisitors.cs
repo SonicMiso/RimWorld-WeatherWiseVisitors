@@ -70,6 +70,20 @@ namespace WeatherWiseVisitors
     [StaticConstructorOnStartup]
     internal static class ModBootstrap
     {
+        private static string GetTypeSignature(Type type)
+        {
+            if (!type.IsGenericType)
+            {
+                return type.FullName;
+            }
+
+            string genericTypeName = type.GetGenericTypeDefinition().FullName;
+            genericTypeName = genericTypeName.Substring(0, genericTypeName.IndexOf('`'));
+            return genericTypeName + "<" +
+                   string.Join(", ", type.GetGenericArguments().Select(GetTypeSignature)) +
+                   ">";
+        }
+
         static ModBootstrap()
         {
             Harmony harmony = new Harmony("SonicMiso.WeatherWiseVisitors");
@@ -104,6 +118,18 @@ namespace WeatherWiseVisitors
             MethodInfo postfix = typeof(HospitalityVisitorSpawnPatch).GetMethod(
                 nameof(HospitalityVisitorSpawnPatch.Postfix),
                 BindingFlags.Public | BindingFlags.Static);
+            ParameterInfo[] targetParameters = target.GetParameters();
+            ParameterInfo[] postfixParameters = postfix.GetParameters();
+            if (!HospitalityVisitorSpawnPatch.HasExpectedSpawnVisitorBinding(
+                    GetTypeSignature(target.ReturnType),
+                    targetParameters.Select(parameter => GetTypeSignature(parameter.ParameterType)).ToArray(),
+                    postfixParameters.Select(parameter => parameter.Name).ToArray(),
+                    postfixParameters.Select(parameter => GetTypeSignature(parameter.ParameterType)).ToArray()))
+            {
+                Log.Warning("[WeatherWise Visitors] Hospitality's SpawnVisitor signature does not match the expected patch argument mapping.");
+                return;
+            }
+
             harmony.Patch(target, postfix: new HarmonyMethod(postfix));
         }
     }
@@ -111,8 +137,6 @@ namespace WeatherWiseVisitors
     [HarmonyPatch(typeof(IncidentWorker_VisitorGroup), "TryExecuteWorker")]
     internal static class VisitorGroupSpawnPatch
     {
-        private const int OutfitBeamWidth = 32;
-        private const int MaxOutfitPieces = 6;
         private const string OxygenPackDefName = "VGE_Apparel_OxygenPack";
         private const string OxygenCanisterDefName = "VGE_OxygenCanister";
 
@@ -173,13 +197,25 @@ namespace WeatherWiseVisitors
 
                     float baseMin = pawn.GetStatValue(StatDefOf.ComfyTemperatureMin);
                     float baseMax = pawn.GetStatValue(StatDefOf.ComfyTemperatureMax);
-                    List<ApparelChoice> choices = BuildApparelChoices(pawn, baseMin, baseMax, out List<ApparelChoice> neutralChoices);
+                    List<ApparelChoice> choices = BuildApparelChoices(pawn, baseMin, baseMax);
                     selectedScoredOutfit = SelectFirstPresetOutfit(
                         requestedPreset,
                         outdoorTemperature,
                         randomFactor,
                         (candidateMin, candidateMax) =>
-                            FindScoredOutfits(pawn, choices, neutralChoices, candidateMin, candidateMax, outdoorTemperature),
+                        {
+                            ScoredOutfit best = FindBestTargetCoveringOutfit(
+                                pawn,
+                                choices,
+                                baseMin,
+                                baseMax,
+                                candidateMin,
+                                candidateMax,
+                                outdoorTemperature);
+                            return best == null
+                                ? new List<ScoredOutfit>()
+                                : new List<ScoredOutfit> { best };
+                        },
                         out int selectedPreset,
                         out margin);
 
@@ -188,17 +224,23 @@ namespace WeatherWiseVisitors
                         margin = 0f;
                         targetMin = outdoorTemperature;
                         targetMax = outdoorTemperature;
-                        List<ScoredOutfit> zeroMarginOutfits =
-                            FindScoredOutfits(pawn, choices, neutralChoices, targetMin, targetMax, outdoorTemperature);
-                        selectedScoredOutfit = SelectBestTargetCoveringOutfit(
-                            zeroMarginOutfits,
+                        selectedScoredOutfit = FindBestTargetCoveringOutfit(
+                            pawn,
+                            choices,
+                            baseMin,
+                            baseMax,
                             targetMin,
                             targetMax,
                             outdoorTemperature);
 
                         if (selectedScoredOutfit == null)
                         {
-                            selectedScoredOutfit = SelectClosestScoredOutfit(zeroMarginOutfits, outdoorTemperature);
+                            selectedScoredOutfit = FindBestClosestOutfit(
+                                pawn,
+                                choices,
+                                baseMin,
+                                baseMax,
+                                outdoorTemperature);
                             closestFallback = selectedScoredOutfit != null;
                         }
 
@@ -511,79 +553,91 @@ namespace WeatherWiseVisitors
             return null;
         }
 
-        private static List<ScoredOutfit> FindScoredOutfits(
+        private static ScoredOutfit FindBestTargetCoveringOutfit(
             Pawn pawn,
             List<ApparelChoice> choices,
-            List<ApparelChoice> neutralChoices,
+            float baseMin,
+            float baseMax,
             float targetMin,
             float targetMax,
             float outdoorTemperature)
         {
-            float baseMin = pawn.GetStatValue(StatDefOf.ComfyTemperatureMin);
-            float baseMax = pawn.GetStatValue(StatDefOf.ComfyTemperatureMax);
-            List<OutfitNode> beam = new List<OutfitNode>
-            {
-                new OutfitNode(new List<ApparelChoice>(), -1, baseMin, baseMax)
-            };
-            List<OutfitNode> finalists = new List<OutfitNode>();
+            List<List<OutfitSearchPlanner.Choice<ApparelChoice>>> groups =
+                BuildOutfitSearchGroups(choices, targetMin, targetMax, outdoorTemperature);
+            OutfitSearchPlanner.Result<ApparelChoice> best = OutfitSearchPlanner.FindBestCovering(
+                groups,
+                baseMin,
+                baseMax,
+                targetMin,
+                targetMax,
+                outdoorTemperature,
+                (left, right) =>
+                    left.Def != right.Def &&
+                    ApparelUtility.CanWearTogether(left.Def, right.Def, pawn.RaceProps.body),
+                (IReadOnlyList<ApparelChoice> items, out float min, out float max) =>
+                    TryEvaluateOutfit(pawn, items.ToList(), out min, out max),
+                count => Rand.Range(0, count),
+                CanUseAdditiveTemperatureBounds());
+            return best == null ? null : new ScoredOutfit(best.Items, best.Min, best.Max);
+        }
 
-            for (int depth = 0; depth < MaxOutfitPieces && beam.Count > 0; depth++)
-            {
-                List<OutfitNode> expanded = new List<OutfitNode>();
-                foreach (OutfitNode node in beam)
-                {
-                    for (int index = node.NextChoiceIndex + 1; index < choices.Count; index++)
-                    {
-                        ApparelChoice choice = choices[index];
-                        if (node.Items.Any(item =>
-                                item.Def == choice.Def ||
-                                !ApparelUtility.CanWearTogether(choice.Def, item.Def, pawn.RaceProps.body)))
-                        {
-                            continue;
-                        }
+        private static ScoredOutfit FindBestClosestOutfit(
+            Pawn pawn,
+            List<ApparelChoice> choices,
+            float baseMin,
+            float baseMax,
+            float outdoorTemperature)
+        {
+            List<List<OutfitSearchPlanner.Choice<ApparelChoice>>> groups =
+                BuildOutfitSearchGroups(choices, baseMin, baseMax, outdoorTemperature);
+            OutfitSearchPlanner.Result<ApparelChoice> best = OutfitSearchPlanner.FindClosest(
+                groups,
+                baseMin,
+                baseMax,
+                outdoorTemperature,
+                (left, right) =>
+                    left.Def != right.Def &&
+                    ApparelUtility.CanWearTogether(left.Def, right.Def, pawn.RaceProps.body),
+                (IReadOnlyList<ApparelChoice> items, out float min, out float max) =>
+                    TryEvaluateOutfit(pawn, items.ToList(), out min, out max),
+                count => Rand.Range(0, count),
+                CanUseAdditiveTemperatureBounds());
+            return best == null ? null : new ScoredOutfit(best.Items, best.Min, best.Max);
+        }
 
-                        List<ApparelChoice> items = new List<ApparelChoice>(node.Items) { choice };
-                        expanded.Add(new OutfitNode(
-                            items,
-                            index,
-                            node.EstimatedMin + choice.MinDelta,
-                            node.EstimatedMax + choice.MaxDelta));
-                    }
-                }
+        private static bool CanUseAdditiveTemperatureBounds()
+        {
+            return HasOnlyGearOffsetParts(StatDefOf.ComfyTemperatureMin) &&
+                   HasOnlyGearOffsetParts(StatDefOf.ComfyTemperatureMax);
+        }
 
-                expanded.Sort((left, right) => CompareOutfits(
-                    left.EstimatedMin,
-                    left.EstimatedMax,
-                    left.Items.Count,
-                    right.EstimatedMin,
-                    right.EstimatedMax,
-                    right.Items.Count,
-                    targetMin,
-                    targetMax,
-                    outdoorTemperature));
-                beam = expanded.Take(OutfitBeamWidth).ToList();
-                finalists.AddRange(beam);
-            }
+        private static bool HasOnlyGearOffsetParts(StatDef stat)
+        {
+            return stat.parts != null &&
+                   stat.parts.All(part => part != null && part.GetType() == typeof(StatPart_GearStatOffset));
+        }
 
-            List<ScoredOutfit> scored = new List<ScoredOutfit>();
-            foreach (OutfitNode finalist in finalists)
-            {
-                if (TryEvaluateOutfit(pawn, finalist.Items, out float min, out float max))
-                {
-                    scored.Add(new ScoredOutfit(finalist.Items, min, max));
-                }
-            }
-
-            foreach (ApparelChoice choice in neutralChoices)
-            {
-                List<ApparelChoice> items = new List<ApparelChoice> { choice };
-                if (TryEvaluateOutfit(pawn, items, out float min, out float max))
-                {
-                    scored.Add(new ScoredOutfit(items, min, max));
-                }
-            }
-
-            return scored;
+        private static List<List<OutfitSearchPlanner.Choice<ApparelChoice>>> BuildOutfitSearchGroups(
+            List<ApparelChoice> choices,
+            float baseMin,
+            float baseMax,
+            float outdoorTemperature)
+        {
+            return choices
+                .GroupBy(choice => choice.Def)
+                .Select(group => group
+                    .Select(choice => new OutfitSearchPlanner.Choice<ApparelChoice>(
+                        choice,
+                        choice.MinDelta,
+                        choice.MaxDelta))
+                    .OrderBy(choice => GetTemperatureDistance(
+                        baseMin + choice.MinDelta,
+                        baseMax + choice.MaxDelta,
+                        outdoorTemperature))
+                    .ToList())
+                .OrderByDescending(group => group.Max(choice =>
+                    Math.Abs(choice.MinDelta) + Math.Abs(choice.MaxDelta)))
+                .ToList();
         }
 
         internal static ScoredOutfit SelectBestTargetCoveringOutfit(
@@ -682,11 +736,9 @@ namespace WeatherWiseVisitors
         private static List<ApparelChoice> BuildApparelChoices(
             Pawn pawn,
             float baseMin,
-            float baseMax,
-            out List<ApparelChoice> neutralChoices)
+            float baseMax)
         {
             List<ApparelChoice> choices = new List<ApparelChoice>();
-            neutralChoices = new List<ApparelChoice>();
             foreach (ThingDef apparelDef in DefDatabase<ThingDef>.AllDefsListForReading.Where(def => def.IsApparel && def.destroyable))
             {
                 if (!IsOxygenPackCandidate(apparelDef.defName) ||
@@ -695,74 +747,55 @@ namespace WeatherWiseVisitors
                     continue;
                 }
 
-                ThingDef stuff = apparelDef.MadeFromStuff ? GenStuff.DefaultStuffFor(apparelDef) : null;
-                if (apparelDef.MadeFromStuff && stuff == null)
+                IEnumerable<ThingDef> stuffs = apparelDef.MadeFromStuff
+                    ? GenStuff.AllowedStuffsFor(apparelDef)
+                    : new ThingDef[] { null };
+                foreach (ThingDef stuff in stuffs)
                 {
-                    continue;
-                }
-
-                Apparel apparel = ThingMaker.MakeThing(apparelDef, stuff) as Apparel;
-                if (apparel == null || !apparel.PawnCanWear(pawn))
-                {
-                    apparel?.Destroy(DestroyMode.Vanish);
-                    continue;
-                }
-
-                bool worn = false;
-                try
-                {
-                    pawn.apparel.Wear(apparel, dropReplacedApparel: false);
-                    worn = pawn.apparel.WornApparel.Contains(apparel);
-                    if (worn)
+                    if (apparelDef.MadeFromStuff && stuff == null)
                     {
-                        float minDelta = pawn.GetStatValue(StatDefOf.ComfyTemperatureMin) - baseMin;
-                        float maxDelta = pawn.GetStatValue(StatDefOf.ComfyTemperatureMax) - baseMax;
-                        if (!HasTemperatureEffect(minDelta, maxDelta))
+                        continue;
+                    }
+
+                    Apparel apparel = ThingMaker.MakeThing(apparelDef, stuff) as Apparel;
+                    if (apparel == null || !apparel.PawnCanWear(pawn))
+                    {
+                        apparel?.Destroy(DestroyMode.Vanish);
+                        continue;
+                    }
+
+                    bool worn = false;
+                    try
+                    {
+                        pawn.apparel.Wear(apparel, dropReplacedApparel: false);
+                        worn = pawn.apparel.WornApparel.Contains(apparel);
+                        if (worn)
                         {
-                            neutralChoices.Add(new ApparelChoice(apparelDef, stuff, 0f, 0f));
-                            continue;
+                            float minDelta = pawn.GetStatValue(StatDefOf.ComfyTemperatureMin) - baseMin;
+                            float maxDelta = pawn.GetStatValue(StatDefOf.ComfyTemperatureMax) - baseMax;
+                            choices.Add(new ApparelChoice(
+                                apparelDef,
+                                stuff,
+                                minDelta,
+                                maxDelta));
+                        }
+                    }
+                    finally
+                    {
+                        if (pawn.apparel.WornApparel.Contains(apparel))
+                        {
+                            pawn.apparel.Remove(apparel);
                         }
 
-                        choices.Add(new ApparelChoice(
-                            apparelDef,
-                            stuff,
-                            minDelta,
-                            maxDelta));
-                    }
-                }
-                finally
-                {
-                    if (pawn.apparel.WornApparel.Contains(apparel))
-                    {
-                        pawn.apparel.Remove(apparel);
-                    }
-
-                    if (!apparel.Destroyed)
-                    {
-                        apparel.Destroy(DestroyMode.Vanish);
+                        if (!apparel.Destroyed)
+                        {
+                            apparel.Destroy(DestroyMode.Vanish);
+                        }
                     }
                 }
             }
 
-            ShuffleChoices(choices);
-            ShuffleChoices(neutralChoices);
             return choices;
-        }
-
-        internal static bool HasTemperatureEffect(float minDelta, float maxDelta)
-        {
-            return !Mathf.Approximately(minDelta, 0f) || !Mathf.Approximately(maxDelta, 0f);
-        }
-
-        private static void ShuffleChoices(List<ApparelChoice> choices)
-        {
-            for (int i = choices.Count - 1; i > 0; i--)
-            {
-                int swapIndex = Rand.Range(0, i + 1);
-                ApparelChoice choice = choices[i];
-                choices[i] = choices[swapIndex];
-                choices[swapIndex] = choice;
-            }
         }
 
         private static bool TryEvaluateOutfit(Pawn pawn, List<ApparelChoice> choices, out float min, out float max)
@@ -973,22 +1006,6 @@ namespace WeatherWiseVisitors
             }
         }
 
-        private sealed class OutfitNode
-        {
-            public readonly List<ApparelChoice> Items;
-            public readonly int NextChoiceIndex;
-            public readonly float EstimatedMin;
-            public readonly float EstimatedMax;
-
-            public OutfitNode(List<ApparelChoice> items, int nextChoiceIndex, float estimatedMin, float estimatedMax)
-            {
-                Items = items;
-                NextChoiceIndex = nextChoiceIndex;
-                EstimatedMin = estimatedMin;
-                EstimatedMax = estimatedMax;
-            }
-        }
-
         internal sealed class ScoredOutfit
         {
             internal readonly List<ApparelChoice> Items;
@@ -1006,34 +1023,57 @@ namespace WeatherWiseVisitors
 
     internal static class HospitalityVisitorSpawnPatch
     {
-        public static void Postfix(List<Pawn> __0, Pawn __result, Map __2)
+        internal const int MapParameterIndex = 2;
+
+        public static void Postfix(Pawn __result, Map __2)
         {
-            if (__2 == null)
+            if (!ShouldProcessReturnedPawn(
+                    __result,
+                    __2,
+                    __result?.RaceProps.Humanlike ?? false,
+                    __result?.Spawned ?? false,
+                    __result?.Map))
             {
                 return;
             }
 
-            HashSet<Pawn> spawnedVisitors = new HashSet<Pawn>();
-            if (__0 != null)
-            {
-                foreach (Pawn pawn in __0)
-                {
-                    spawnedVisitors.Add(pawn);
-                }
-            }
+            VisitorGroupSpawnPatch.EquipForTemperature(__result, __2.mapTemperature.OutdoorTemp);
+        }
 
-            if (__result != null)
-            {
-                spawnedVisitors.Add(__result);
-            }
+        internal static bool ShouldProcessReturnedPawn<TPawn, TMap>(
+            TPawn pawn,
+            TMap targetMap,
+            bool humanlike,
+            bool spawned,
+            TMap pawnMap)
+            where TPawn : class
+            where TMap : class
+        {
+            return pawn != null &&
+                   targetMap != null &&
+                   humanlike &&
+                   spawned &&
+                   ReferenceEquals(pawnMap, targetMap);
+        }
 
-            foreach (Pawn pawn in spawnedVisitors)
-            {
-                if (pawn != null && pawn.RaceProps.Humanlike && pawn.Spawned && pawn.Map == __2)
-                {
-                    VisitorGroupSpawnPatch.EquipForTemperature(pawn, __2.mapTemperature.OutdoorTemp);
-                }
-            }
+        internal static bool HasExpectedSpawnVisitorBinding(
+            string returnType,
+            IReadOnlyList<string> targetArgumentTypes,
+            IReadOnlyList<string> postfixArgumentNames,
+            IReadOnlyList<string> postfixArgumentTypes)
+        {
+            return returnType == "Verse.Pawn" &&
+                   targetArgumentTypes.Count == 4 &&
+                   targetArgumentTypes[0] == "System.Collections.Generic.List<Verse.Pawn>" &&
+                   targetArgumentTypes[1] == "Verse.Pawn" &&
+                   targetArgumentTypes[MapParameterIndex] == "Verse.Map" &&
+                   targetArgumentTypes[3] == "Verse.IntVec3" &&
+                   postfixArgumentNames.Count == 2 &&
+                   postfixArgumentNames[0] == "__result" &&
+                   postfixArgumentNames[1] == "__" + MapParameterIndex &&
+                   postfixArgumentTypes.Count == 2 &&
+                   postfixArgumentTypes[0] == "Verse.Pawn" &&
+                   postfixArgumentTypes[1] == targetArgumentTypes[MapParameterIndex];
         }
     }
 }
